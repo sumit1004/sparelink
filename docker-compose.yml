@@ -1,0 +1,75 @@
+name: sparelink
+x-service: &service
+  build: ./backend
+  image: sparelink-api
+  env_file: .env
+  environment:
+    MYSQL_HOST: mysql
+    MYSQL_ROOT_PASSWORD: ""
+    MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Supply MYSQL_PASSWORD}
+    SESSION_SECRET: ${SESSION_SECRET:?Supply SESSION_SECRET}
+    TRUST_PROXY: "1"
+  volumes:
+    - private:/data/private
+  restart: unless-stopped
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+
+services:
+  mysql:
+    image: mysql:8.4
+    command: ["--character-set-server=utf8mb4","--collation-server=utf8mb4_0900_ai_ci","--default-time-zone=+00:00"]
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Supply MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Supply MYSQL_ROOT_PASSWORD}
+    volumes:
+      - mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD","mysqladmin","ping","-h","127.0.0.1"]
+      interval: 5s
+      timeout: 4s
+      retries: 40
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server","--appendonly","yes"]
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+  migrate:
+    <<: *service
+    command: ["alembic","upgrade","head"]
+    restart: "no"
+    depends_on:
+      mysql:
+        condition: service_healthy
+  backend:
+    <<: *service
+  worker:
+    <<: *service
+    command: ["celery","-A","app.workers:celery","worker","--concurrency=3","--loglevel=INFO"]
+  scheduler:
+    <<: *service
+    command: ["celery","-A","app.workers:celery","beat","-s","/tmp/beat","--loglevel=INFO"]
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  mysql:
+  redis:
+  private:

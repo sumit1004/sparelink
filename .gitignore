@@ -1,0 +1,9 @@
+.env
+*.py[cod]
+__pycache__/
+node_modules/
+dist/
+.venv/
+private/
+celerybeat*
+*.tsbuildinfo

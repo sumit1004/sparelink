@@ -4,6 +4,16 @@ SpareLink coordinates an industrial breakdown from the first maintenance report 
 
 See [the Windows audit, fixes and verification matrix](AUDIT.md) for evidence, scope and remaining gaps. The application starts without business data. Test fixtures require the separate disposable stack.
 
+## Live Demo
+
+Open [the local landing page](http://localhost:5173), select **Explore Live Demo**, then **Start sandbox**. The [local demo](http://127.0.0.1:8787/demo) is a separate service. No public URL has been deployed. See [setup](docs/demo/DEMO_SETUP.md) and [deployment](docs/demo/DEMO_DEPLOYMENT_GUIDE.md).
+
+Choose **Complete workflow simulation** for the alternative bearing exercise. Inspect the ladder, switch to supplier staff, offer a replacement, review the evidence as technical staff and request a hold as procurement. Accept, dispatch, inspect and restore before opening reports. Other exercises cover internal transfers, exact supply, dealer fallback, peer loans, competing reservations and business approval.
+
+The hub also provides a ten-stop tour and free exploration. Try factory administration, maintenance, procurement, technical review, inventory, supplier administration and staff, dealer, dual business, platform administration and two onboarding states. Each evaluator receives a private synthetic database schema, broker, worker, files and session. Mail and push stay in the preview inbox. Geocoding is simulated and road routing is unavailable. Reset replaces the entire exercise. Use disposable credentials and fictional data only. The service is temporary and capacity limited.
+
+Read the [judge guide](docs/demo/JUDGE_EVALUATION_GUIDE.md), [scenarios](docs/demo/DEMO_SCENARIOS.md), [test report](docs/demo/DEMO_TEST_REPORT.md) and [normal regression report](docs/demo/PRODUCTION_REGRESSION_REPORT.md).
+
 ## Native Windows development
 
 The audited host uses Windows, Python 3.13, Node 24, MySQL 8.0.46, Redis and Chrome. From PowerShell in the project root run the following setup only on first install or after a dependency change.
@@ -26,9 +36,9 @@ Stop any previous supervisor with Ctrl+C in its terminal and stop the old Vite t
 
 ```powershell
 Set-Location C:\Users\sumit\Desktop\sparelink\backend
-Get-Service MySQL80, Redis
+Get-Service MySQL80, Memurai
 if ((Get-Service MySQL80).Status -ne 'Running') { Start-Service MySQL80 }
-if ((Get-Service Redis).Status -ne 'Running') { Start-Service Redis }
+if ((Get-Service Memurai).Status -ne 'Running') { Start-Service Memurai }
 .\.venv\Scripts\python.exe -m alembic current
 .\.venv\Scripts\python.exe -m app.native
 ```
@@ -51,6 +61,8 @@ The supervisor runs the commands below internally. For troubleshooting, use one 
 .\.venv\Scripts\python.exe -m celery -A app.workers:celery worker --pool=solo --without-mingle --without-gossip --without-heartbeat --loglevel=WARNING
 .\.venv\Scripts\python.exe -m celery -A app.workers:celery beat -s celerybeat-schedule --loglevel=WARNING
 ```
+
+Use Memurai Developer on loopback port 6380 for local development. Keep the legacy Redis instance on 6379 separate. The Developer service stops after ten days and needs a restart. Use a production-licensed broker for public service. To validate and save a new SMTP app password from the backend folder, run ` .\.venv\Scripts\python.exe -m app.smtp_config ` and restart the supervisor. Review uncertain delivery with the provider before resending. Never replay the entire outbox.
 
 The Windows development worker uses a single process. Its optional remote control queue is disabled because legacy Windows Redis rejects Kombu's expiring control binding script. Confirm actual task execution with the TTLs of sparelink:outbox-heartbeat and sparelink:schedule-heartbeat in the configured Redis database. Positive values indicate recent execution. Use Linux and current Redis for hosted workloads. The broker now uses the sparelink: key prefix. Do not run a second scheduler. MySQL retains the outstanding jobs.
 

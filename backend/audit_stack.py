@@ -74,11 +74,55 @@ print('Audit schema ready')""")
         worker_proc=worker()
         beat=start(sys.executable,'-m','celery','-A','app.workers:celery','beat','-s',str(data/'beat'),'--loglevel=WARNING')
         front=ROOT.parent/'frontend'
-        wait(15173,start('node','node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','15173','--strictPort',cwd=front))
+        def browser_server():
+            if '--browser-check' in sys.argv or '--regression' in sys.argv:
+                if not (front/'dist'/'index.html').is_file(): raise RuntimeError('Build the frontend first')
+                p=start(sys.executable,'-m','uvicorn','audit_browser:app','--host','127.0.0.1','--port','15173','--no-access-log')
+            else:
+                p=start('node','node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','15173','--strictPort',cwd=front)
+            wait(15173,p)
+            return p
+        ui=browser_server()
         print('Isolated services ready',flush=True)
-        if '--background-check' in sys.argv:
-            run('audit_flow.py')
-            run('audit_background.py')
+        if '--background-check' in sys.argv or '--browser-check' in sys.argv:
+            flow=None
+            if '--browser-check' in sys.argv:
+                routes=ROOT/'.audit-routes'
+                before=routes.stat().st_mtime_ns if routes.exists() else 0
+                flow=start(sys.executable,'audit_flow.py')
+                while not routes.exists() or routes.stat().st_mtime_ns==before:
+                    if flow.poll() is not None: raise RuntimeError('Fixture setup failed')
+                    time.sleep(1)
+            else:
+                run('audit_flow.py')
+                run('audit_background.py')
+                if '--regression' in sys.argv:
+                    run('-c','from audit_more import extra; extra()')
+                    run('audit_identity.py')
+            if flow or '--regression' in sys.argv:
+                errors=[]
+                for suite in ('qa-public-auth','browser-audit','live-audit','onboarding-audit','qa-full-e2e',
+                              'qa-roles-workflows','qa-responsive-visual','actions-audit','transaction-audit'):
+                    # The audit clients share one loopback IP. Keep real throttling and
+                    # give each suite enough space in the existing identity window.
+                    redis=Redis(host='127.0.0.1',port=16386,protocol=2)
+                    bucket=int(time.time())//60
+                    used=sum(int(redis.get(k) or 0) for k in redis.scan_iter(match=f'rate:*True{bucket}'))
+                    budget={'qa-public-auth':13,'browser-audit':3,'qa-full-e2e':8,'qa-roles-workflows':8,
+                            'live-audit':6,'onboarding-audit':5}.get(suite,4)
+                    general=sum(int(redis.get(k) or 0) for k in redis.scan_iter(match=f'rate:*False{bucket}'))
+                    expected_reads={'browser-audit':800,'qa-responsive-visual':420,'qa-full-e2e':350}.get(suite,220)
+                    if used+budget>18 or general+expected_reads>900:
+                        time.sleep(max(0,60*(bucket+1)+1-time.time()))
+                    if ui.poll() is not None:
+                        print('Restarting stopped audit UI',ui.returncode)
+                        ui=browser_server()
+                    print('Running',suite,flush=True)
+                    result=subprocess.run(['node',suite+'.mjs'],env=env,cwd=front)
+                    print('Result',suite,result.returncode,flush=True)
+                    if result.returncode: errors.append(suite)
+                if flow and flow.wait()!=0: errors.append('audit_flow')
+                if errors: raise RuntimeError(errors)
             return
         cmd=ROOT/'.audit-command'
         cmd.unlink(missing_ok=True)

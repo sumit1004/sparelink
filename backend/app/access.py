@@ -21,6 +21,12 @@ ROLES={
  'supplier_staff':'sell stock'
 }
 class Input(BaseModel):
+    def model_post_init(self,context):
+        if DEMO:
+            for key in ('email','contact'):
+                value=getattr(self,key,None)
+                if isinstance(value,str) and value and not value.lower().endswith('@example.com'):
+                    raise ValueError('Use a synthetic @example.com address in Demo Mode')
     model_config=ConfigDict(str_strip_whitespace=True,allow_inf_nan=False,str_max_length=8000)
 
 def rows(s,model,*criteria):
@@ -102,7 +108,7 @@ Auth=Depends(access)
 DB=Depends(db,scope='function')
 
 def mail():
-    return bool(env('SMTP_HOST') and env('SMTP_FROM'))
+    return DEMO or bool(env('SMTP_HOST') and env('SMTP_FROM'))
 
 def issue(s,purpose,email,business=None,roles=None):
     rows(s,Ticket,Ticket.email==email,Ticket.business==business,Ticket.purpose==purpose,Ticket.state=='pending').update({'state':'revoked'})
@@ -130,7 +136,7 @@ def identify(a):
         Membership.user==a.uid,Membership.state=='active',Business.state!='suspended')]
     return dict(user=view(a.user),workspace=a.bid,permissions=list(a.permissions),memberships=memberships,
         csrf=digest('csrf'+a.login.secret),mail=mail(),tiles=public_tiles(),credit=env('MAP_CREDIT'),
-        geocoding=bool(env('GEOCODER_URL')),routing=bool(env('ROUTER_URL')),push=bool(env('PUSH_WEBHOOK') and env('PUSH_SECRET')))
+        geocoding=DEMO or bool(env('GEOCODER_URL')),routing=bool(env('ROUTER_URL')),push=DEMO or bool(env('PUSH_WEBHOOK') and env('PUSH_SECRET')))
 
 class Credentials(Input):
     email:EmailStr
@@ -274,7 +280,7 @@ def preferences(p:Preferences,a=Auth):
     from zoneinfo import available_timezones
     require(p.timezone in available_timezones(),'Invalid time zone')
     require(not p.email or mail(),'Email unavailable')
-    require(not p.push or env('PUSH_WEBHOOK') and env('PUSH_SECRET'),'Push unavailable')
+    require(DEMO or not p.push or env('PUSH_WEBHOOK') and env('PUSH_SECRET'),'Push unavailable')
     a.user.preferences=p.model_dump()
 
 @api.post('/users/revoke')

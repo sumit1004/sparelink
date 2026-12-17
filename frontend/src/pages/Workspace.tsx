@@ -222,7 +222,7 @@ function OnboardingWizard({ b, categories, locations }: any) {
 
 export function OnboardingPage() {
     const me = useMe(), q = useData('/businesses/current'), cats = useData('/categories'), locs = useData('/locations')
-    if (q.isLoading || cats.isLoading || locs.isLoading) return <PageState q={{ isLoading: true }} />
+    if (q.isPending || cats.isPending || locs.isPending) return <PageState q={{ isLoading: true }} />
     if (q.error || cats.error || locs.error) return <PageState q={q.error ? q : cats.error ? cats : locs} />
     const b = q.data
     return <div className="panel">
@@ -236,7 +236,7 @@ export function OnboardingPage() {
 
 export function SettingsPage() {
     const me = useMe(), q = useData('/businesses/current'), cats = useData('/categories'), locs = useData('/locations')
-    if (q.isLoading || cats.isLoading || locs.isLoading) return <PageState q={{ isLoading: true }} />
+    if (q.isPending || cats.isPending || locs.isPending) return <PageState q={{ isLoading: true }} />
     if (q.error || cats.error || locs.error) return <PageState q={q.error ? q : cats.error ? cats : locs} />
     const b = q.data
     const currentMembership = me.memberships.find((m: any) => m.id === me.workspace)

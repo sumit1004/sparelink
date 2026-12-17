@@ -153,6 +153,7 @@ def provider_auth(service):
 @api.get('/locations/geocode')
 def geocode(address:str,a=Auth):
     a.need('manage',verified=False)
+    if DEMO: return [dict(name='Simulated industrial park, Pune',lat=18.62,lon=73.8)]
     require(env('GEOCODER_URL'),'Geocoder not configured',503)
     try:
         r=httpx.get(env('GEOCODER_URL'),params=dict(q=address,format='json',limit=5),headers={'User-Agent':'SpareLink/1.0',**provider_auth('GEOCODER')},timeout=8,follow_redirects=False)

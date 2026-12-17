@@ -2,12 +2,13 @@
 import smtplib
 import ssl
 from email.message import EmailMessage
-from .core import digest, env
+from .core import DEMO, digest, env
 
 class DeliveryUncertain(Exception):
     """The receiver may already have accepted this message."""
 
 def connect():
+    if DEMO: raise RuntimeError('External delivery is disabled')
     host=env('SMTP_HOST').strip()
     port=int(env('SMTP_PORT','587'))
     if not host or not env('SMTP_FROM'):

@@ -2,7 +2,7 @@ import {createRoot} from 'react-dom/client'
 import {QueryClientProvider} from '@tanstack/react-query'
 import {createBrowserRouter,RouterProvider,Link,Navigate,useLocation,useNavigate,NavLink,useRouteError} from 'react-router-dom'
 import {toast,useSession} from './api/client'
-import {useEffect,useState,lazy,Suspense} from 'react'
+import {useEffect,useState,useRef,lazy,Suspense} from 'react'
 import {Bell,Menu,LogOut,ChevronRight,LayoutGrid,Factory,Boxes,Network,Activity,Users,Settings,MessagesSquare,ClipboardList,ShieldCheck,Layers,CheckCircle2} from 'lucide-react'
 import {Session,useMe,cache,useData,signedIn,call,Brand,Form,fields,PageState,label,prefix} from './ui'
 const Public=lazy(()=>import('./pages/Public'))
@@ -23,6 +23,14 @@ const Offers=lazy(()=>import('./pages/Sourcing').then(m=>({default:m.Offers})))
 const Bookings=lazy(()=>import('./pages/Recovery').then(m=>({default:m.Bookings})))
 const Admin=lazy(()=>import('./pages/Admin'))
 import './styles.css'
+import {sandbox,demoURL} from './demoConfig'
+const Demo=lazy(()=>import('./pages/Demo'))
+function Root(){
+ const path=useLocation().pathname
+ if(sandbox)return <Suspense fallback={<div role="status">Preparing demo…</div>}><Demo><App/></Demo></Suspense>
+ if(demoURL&&path==='/demo')return <main className="wrap steps"><h1>SpareLink Live Demo</h1><p>Explore a temporary industrial workspace with synthetic records and simulated delivery.</p><a className="btn" href={demoURL}>Explore Live Demo</a></main>
+ return <App/>
+}
 
 export function home(m:any){
  if(!m)return '/login'
@@ -66,6 +74,8 @@ function Auth({page}:any){
    <div className="authPanel">
     <div style={{marginBottom:20}}><Brand/></div>
     <h1>{titles[page]}</h1>
+    {demoURL&&(login||reg)&&<p><a href={demoURL}>Explore Live Demo</a> without registering.</p>}
+    {sandbox&&<p>Use only fictional details and @example.com addresses. Open Demo inbox for links.</p>}
     {done?<><p role="status">{done}</p><Link className="btn" to="/login">Sign in →</Link></>:<>
      {reg&&<p>Passwords require at least 12 characters. Select your organization participation role below.</p>}
      {login&&<p>Use your registered work email and password to open your organization workspace.</p>}
@@ -89,6 +99,7 @@ const icons:any={overview:LayoutGrid,breakdowns:Activity,inventory:Boxes,network
 function Shell(){
  const me=useMe(),nav=useNavigate(),path=useLocation().pathname
  const [open,toggle]=useState(false)
+ const live=useRef<EventSource|null>(null)
  const [, ,area,key,id,sub]=path.split('/')
  const portal=['factory','supplier','admin'].includes(area)
  const page=portal?key:area
@@ -119,10 +130,11 @@ function Shell(){
  useEffect(()=>{
   if(!b&&!me.user.admin)return
   const stream=new EventSource(prefix+'/events')
+  live.current=stream
   let timer:any
   stream.onmessage=()=>{clearTimeout(timer);timer=setTimeout(()=>cache.invalidateQueries(),280)}
   stream.onerror=()=>{cache.invalidateQueries({queryKey:['/users/me']})}
-  return ()=>{stream.close();clearTimeout(timer)}
+  return ()=>{stream.close();live.current=null;clearTimeout(timer)}
  },[me.workspace])
  function links(text:string,base:string){
   return text.split(' ').filter(n=>n&&visible(n)).map(n=>{const Icon=icons[n]||ClipboardList
@@ -159,7 +171,7 @@ function Shell(){
  {b?.state==='verified'&&<div className="switch">{canFactory&&<Link className={area==='factory'?'active':''} to="/app/factory/overview">Factory</Link>}{canSupplier&&<Link className={area==='supplier'?'active':''} to="/app/supplier/overview">Supply</Link>}</div>}
  {me.user.admin&&<Link className={isAdmin?'portal-btn active':'portal-btn'} to="/app/admin/overview">Administration</Link>}
  <nav>{links(sections,portal?root:canFactory?'/app/factory':'/app/supplier')}{b&&<><div className="nav-group">Workspace</div>{links(shared,'/app')}</>}</nav></aside>
- <div className="area"><header className="bar"><button type="button" className="mobile plain" onClick={()=>toggle(!open)} aria-label="Menu" aria-expanded={open}><Menu size={20}/></button><div className="crumb"><Link to={home(me)}>{b?.name||'Platform'}</Link><ChevronRight size={14}/><span>{title}</span></div><div className="actions">{b&&<Link to="/app/notifications" aria-label="Notifications"><Bell size={17}/>{unread?<span className="num">{unread}</span>:''}</Link>}<Link to={b?'/app/settings':'/app/admin/users'}>{me.user.name}</Link><button type="button" className="plain" title="Sign out" aria-label="Sign out" onClick={async()=>{try{await call('/auth/logout',{});signedIn(null);nav('/login')}catch(e:any){toast(e.message)}}}><LogOut size={16}/></button></div></header>
+ <div className="area"><header className="bar"><button type="button" className="mobile plain" onClick={()=>toggle(!open)} aria-label="Menu" aria-expanded={open}><Menu size={20}/></button><div className="crumb"><Link to={home(me)}>{b?.name||'Platform'}</Link><ChevronRight size={14}/><span>{title}</span></div><div className="actions">{b&&<Link to="/app/notifications" aria-label="Notifications"><Bell size={17}/>{unread?<span className="num">{unread}</span>:''}</Link>}<Link to={b?'/app/settings':'/app/admin/users'}>{me.user.name}</Link><button type="button" className="plain" title="Sign out" aria-label="Sign out" onClick={async()=>{try{live.current?.close();await cache.cancelQueries();await call('/auth/logout',{});signedIn(null);nav('/login')}catch(e:any){toast(e.message);await cache.invalidateQueries()}}}><LogOut size={16}/></button></div></header>
  <main id="main-content" key={path}><div className="page-header"><h1>{title}</h1>{b&&<span className={'badge '+b.state}>{b.state}</span>}</div><Suspense fallback={<div className="skeleton" role="status">Loading…</div>}>{body()}</Suspense></main></div></div>
 }
 function App(){
@@ -182,5 +194,5 @@ function RouteFailure(){
  useEffect(()=>{if(import.meta.env.DEV)console.error('Route rendering failed',error)},[error])
  return <main role="alert" className="wrap steps"><h1>Unable to display this page</h1><button type="button" onClick={()=>location.reload()}>Retry</button> <a href="/">Return home</a></main>
 }
-const router=createBrowserRouter([{path:'*',element:<App/>,errorElement:<RouteFailure/>}])
+const router=createBrowserRouter([{path:'*',element:<Root/>,errorElement:<RouteFailure/>}])
 createRoot(document.getElementById('root')!).render(<QueryClientProvider client={cache}><RouterProvider router={router}/></QueryClientProvider>)

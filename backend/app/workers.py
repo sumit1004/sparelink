@@ -5,6 +5,13 @@ from celery import Celery
 from celery.signals import worker_ready
 from .operations import *
 
+if DEMO:
+    def email(to,subject,text,key):
+        if not to.lower().endswith('@example.com'): raise ValueError('Synthetic recipients only')
+        # One Redis server per sandbox. Dedupe retries by the logical job key.
+        bus.hsetnx('preview',key,json.dumps(dict(to=to,subject=subject,body=text,at=now().isoformat())))
+        bus.expire('preview',14400)
+
 logger=logging.getLogger('sparelink.worker')
 
 for name in ('CELERY_BROKER_URL','CELERY_BROKER_READ_URL','CELERY_BROKER_WRITE_URL'):
@@ -14,7 +21,7 @@ celery=Celery('sparelink',broker=REDIS)
 # Legacy Windows Redis cannot execute Kombu's TIME + write script on
 # expiring control-queue bindings. Task queues are durable and unaffected.
 celery.conf.update(timezone='UTC',task_ignore_result=True,worker_prefetch_multiplier=1,
-    worker_enable_remote_control=os.name!='nt',
+    worker_enable_remote_control=not DEMO and os.name!='nt',
     broker_transport_options={'global_keyprefix':'sparelink:'},
     beat_schedule={'outbox':{'task':'flush','schedule':2.0},'schedule':{'task':'schedule','schedule':20.0}})
 
@@ -103,6 +110,9 @@ def execute(s,j):
         if u.suspended or not u.preferences.get(j.kind) or not rows(s,Membership,Membership.business==e.business,Membership.user==u.id,Membership.state=='active').first(): return 'skipped'
         if j.kind=='email': email(u.email,'Workspace update','Sign in to review a new notification: '+ORIGIN+'/app/notifications',j.key)
         else:
+            if DEMO:
+                email(u.email,'Push preview',e.action,j.key)
+                return 'done'
             if not (env('PUSH_WEBHOOK') and env('PUSH_SECRET')): raise RuntimeError('Push unavailable')
             httpx.post(env('PUSH_WEBHOOK'),headers={'Authorization':'Bearer '+env('PUSH_SECRET'),'Idempotency-Key':j.key},
                 json={'user_id':u.id,'notification_id':e.id,'url':ORIGIN+'/app/notifications'},timeout=8,follow_redirects=False).raise_for_status()

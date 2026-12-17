@@ -5,7 +5,20 @@ from sqlalchemy.engine import make_url
 from urllib.parse import urlsplit
 
 ROOT=Path(__file__).resolve().parents[1]
-if os.getenv('SPARELINK_MODE') not in ('audit','docker'):
+DEMO=os.getenv('SPARELINK_MODE')=='demo'
+if DEMO:
+    import re
+    broker=urlsplit(os.getenv('REDIS_URL',''))
+    if not (os.getenv('DEMO_ENABLED')=='1' and os.getenv('ENVIRONMENT')=='sandbox'
+            and len(os.getenv('DEMO_GATE',''))>=48 and os.getenv('STORAGE_PATH')
+            and os.getenv('APP_URL')==os.getenv('ALLOWED_ORIGINS') and os.getenv('APP_URL')
+            and os.getenv('MYSQL_HOST')=='127.0.0.1' and os.getenv('MYSQL_PORT')=='13387'
+            and re.fullmatch('judge[a-f0-9]{20}',os.getenv('MYSQL_DATABASE',''))
+            and os.getenv('MYSQL_DATABASE')==os.getenv('MYSQL_USER') and not os.getenv('DATABASE_URL')
+            and broker.hostname=='127.0.0.1' and broker.port and broker.port>=20000 and broker.password
+            and not any(k.startswith(('SMTP_','S3_','AWS_','PUSH_','GEOCODER_','ROUTER_','CELERY_')) for k in os.environ)):
+        raise RuntimeError('Incomplete or unsafe demo configuration')
+elif os.getenv('SPARELINK_MODE') not in ('audit','docker'):
     load_dotenv(ROOT/'.env',interpolate=False,override=False)
     load_dotenv(ROOT.parent/'.env',interpolate=False,override=False)
 from datetime import datetime, timezone

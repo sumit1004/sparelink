@@ -1,0 +1,64 @@
+.demoPage{width:min(1150px,93%);margin:auto;padding:32px 0 80px;overflow-wrap:anywhere}
+.demoPage h2{margin-top:30px}
+.demoPage .panel{margin:18px 0}
+.demoPage .panel h2{margin-top:10px}
+.demoWelcome{padding-top:6vh}
+.demoIntro{display:grid;grid-template-columns:1.2fr 1fr;gap:8%;align-items:center;min-height:70vh}
+.demoIntro h1{font-size:clamp(2rem,4vw,3.6rem);max-width:16ch;margin-block:18px}
+.demoIntro p{font-size:1.1rem;max-width:55ch}
+.demoIntro .btn,.demoHeading .btn{padding:12px 20px}
+.demoIntro .panel{padding:32px;border-top:4px solid var(--accent)}
+.demoStep{display:flex;gap:16px;padding:12px 0;border-top:1px solid var(--border)}
+.demoStep b,.demoGrid b,.demoGrid svg,.demoIntro svg{color:var(--accent-ink)}
+.demoIntro .btn svg{color:white}
+.demoHeading{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:20px}
+.demoHeading h1{margin-top:10px}
+.demoGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.demoGrid button{align-items:start;justify-content:flex-start;flex-direction:column;background:var(--navy);color:white;font-size:1.05rem;text-align:left;padding:22px;border-radius:12px;border:1px solid var(--navy-muted);font-weight:600}
+.demoGrid button:hover{background:var(--navy-muted)}
+.demoGrid svg{color:#93c5fd;margin-bottom:8px}
+.demoGrid small{color:#dbeafe;font-weight:400;line-height:1.5}
+.demoList button{background:white;border:1px solid var(--border);font-size:1rem;padding:17px}
+.demoList button,.demoList small{color:var(--ink-2)}
+.demoList button:hover{background:var(--accent-soft);border-color:var(--accent)}
+.demoList b{font:600 12px var(--font-mono)}
+.demoTop{position:sticky;top:0;z-index:1250;max-height:46dvh;overflow:auto;background:var(--navy);color:white}
+.demoTools,.demoCoachTitle{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.demoTools{padding:6px 14px}
+.demoTools button,.demoTools a,.demoTime{font-size:.83rem;color:white;background:transparent;border:none;padding:7px;min-height:34px}
+.demoTools button:hover,.demoTools a:hover{background:var(--navy-muted)}
+.demoSynthetic{display:none}
+.demoTools .demoBadge{color:#bfdbfe;font-weight:700}
+.demoTools select{font-size:.86rem;min-width:0;width:auto;max-width:35%;height:36px;flex:1;background:var(--navy-2);color:white;border-color:#577290}
+.demoTime{color:#bfdbfe;margin-left:auto}
+.demoCoach{padding:8px 4%;background:#eff6ff;color:var(--ink);border-bottom:1px solid #bfdbfe;font-size:.91rem}
+.demoCoach h2,.demoCoach p{margin:5px 0 8px}
+.demoCoachTitle b{color:var(--accent-ink)}
+.demoCoachTitle button{margin-left:auto;min-height:30px}
+.demoCoach .actions button{font-size:.84rem}
+.demoNotice{padding:8px 18px;background:var(--warning-bg);color:#85400a}
+.demoRoot .workspace>aside,.demoRoot .area>header,.demoRoot .public header{top:var(--demo-height)}
+.demoRoot .workspace>aside{height:calc(100dvh - var(--demo-height))}
+.demoRoot :focus,.demoPage h2{scroll-margin-top:calc(var(--demo-height) + 70px)}
+@media(max-width:1050px){
+ .demoGrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .demoRoot .workspace>aside{top:calc(60px + var(--demo-height));height:calc(100dvh - var(--demo-height) - 60px)}
+ .demoRoot .drawer-backdrop.open{top:calc(60px + var(--demo-height))}
+ .demoTime{display:none}
+ .demoTools .demoBadge{display:grid;grid-template-columns:16px auto;gap:0 4px}
+ .demoSynthetic{display:block;grid-column:2;font-size:.68rem;font-weight:400}
+ .demoRoot .panel-head{flex-wrap:wrap}
+ .demoTools select{max-width:100%}
+}
+@media(max-width:760px){
+ .demoIntro,.demoGrid{grid-template-columns:1fr;gap:10px}
+ .demoTools{padding:4px 7px;gap:2px}
+ .demoTools button,.demoTools a{font-size:.76rem;padding:4px;min-height:30px}
+ .demoTools select{flex-basis:calc(100% - 120px);font-size:.79rem}
+ .demoCoach{padding:6px 10px;font-size:.82rem}
+ .demoCoachTitle span{display:none}
+ .demoCoach .actions{gap:4px}
+ .demoCoach .actions button{padding:6px 8px;min-height:32px}
+ .demoPage{padding-top:20px}
+ .demoGrid button{padding:15px}
+}

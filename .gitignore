@@ -1,4 +1,6 @@
 .env
+frontend/.env.local
+.demo-*.log
 *.py[cod]
 __pycache__/
 node_modules/

@@ -16,7 +16,7 @@ if DEMO:
             and re.fullmatch('judge[a-f0-9]{20}',os.getenv('MYSQL_DATABASE',''))
             and os.getenv('MYSQL_DATABASE')==os.getenv('MYSQL_USER') and not os.getenv('DATABASE_URL')
             and broker.hostname=='127.0.0.1' and broker.port and broker.port>=20000 and broker.password
-            and not any(k.startswith(('SMTP_','S3_','AWS_','PUSH_','GEOCODER_','ROUTER_','CELERY_')) for k in os.environ)):
+            and not any(k.startswith(('SMTP_','S3_','AWS_','CLOUDINARY_','PUSH_','GEOCODER_','ROUTER_','CELERY_')) for k in os.environ)):
         raise RuntimeError('Incomplete or unsafe demo configuration')
 elif os.getenv('SPARELINK_MODE') not in ('audit','docker'):
     load_dotenv(ROOT/'.env',interpolate=False,override=False)

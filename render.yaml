@@ -72,3 +72,29 @@ services:
     plan: 256mb
     maxmemoryPolicy: noeviction
     persistenceMode: journal-snapshot
+  # Isolated single-process Live Demo gateway (create manually on Render to avoid touching existing production resources).
+  - type: web
+    name: sparelink-demo
+    runtime: docker
+    plan: 1c-2gb
+    numInstances: 1
+    dockerfilePath: ./Dockerfile.demo
+    dockerContext: .
+    healthCheckPath: /healthz
+    envVars:
+      - key: DEMO_ENABLED
+        value: "1"
+      - key: DEMO_ORIGIN
+        sync: false
+      - key: DEMO_PUBLIC
+        value: https://sparelinkk.netlify.app
+      - key: DEMO_SECONDS
+        value: "3600"
+      - key: DEMO_IDLE
+        value: "1200"
+      - key: DEMO_CAPACITY
+        value: "1"
+      - key: DEMO_STARTS
+        value: "10"
+      - key: DEMO_RESETS
+        value: "3"

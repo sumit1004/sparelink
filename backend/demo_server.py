@@ -12,23 +12,40 @@ from audit_stack import wait
 
 ROOT=Path(__file__).resolve().parent
 DIST=ROOT.parent/'frontend'/'dist'
-ORIGIN=os.getenv('DEMO_ORIGIN','http://127.0.0.1:8787')
-PUBLIC=os.getenv('DEMO_PUBLIC','http://localhost:5173')
+ORIGIN=os.getenv('DEMO_ORIGIN','http://127.0.0.1:8787').strip().rstrip('/').lower()
+PUBLIC=os.getenv('DEMO_PUBLIC','http://localhost:5173').strip().rstrip('/').lower()
+LOCAL=(ORIGIN,PUBLIC)==('http://127.0.0.1:8787','http://localhost:5173')
+PORT=int(os.getenv('PORT','8787'))
+HOST='127.0.0.1' if LOCAL and 'PORT' not in os.environ else '0.0.0.0'
 SECURE=ORIGIN.startswith('https://')
 TTL=int(os.getenv('DEMO_SECONDS','3600'))
 IDLE=int(os.getenv('DEMO_IDLE','1200'))
 MAX=int(os.getenv('DEMO_CAPACITY','3'))
 CREATES=int(os.getenv('DEMO_STARTS','10'))
 RESET=int(os.getenv('DEMO_RESETS','3'))
-MYSQL=shutil.which('mysqld') or r'C:\Program Files\MySQL\MySQL Server 8.0\bin\mysqld.exe'
-BROKER=shutil.which('redis-server') if os.name!='nt' else r'C:\Program Files\Memurai\memurai.exe'
+MYSQL=shutil.which('mysqld') or (
+    r'C:\Program Files\MySQL\MySQL Server 8.0\bin\mysqld.exe'
+    if os.name=='nt'
+    else next((p for p in ('/usr/sbin/mysqld','/usr/bin/mysqld') if Path(p).is_file()),'mysqld'))
+BROKER=(
+    shutil.which('memurai') or r'C:\Program Files\Memurai\memurai.exe'
+    if os.name=='nt'
+    else shutil.which('redis-server') or next((p for p in ('/usr/bin/redis-server','/usr/sbin/redis-server') if Path(p).is_file()),'redis-server'))
+if not (1<=PORT<=65535): raise RuntimeError('Invalid demo PORT')
 if os.getenv('DEMO_ENABLED')!='1' or not (1<=MAX<=8 and 10<=IDLE<=TTL<=10800 and 1<=RESET<=10 and 1<=CREATES<=100):
     raise RuntimeError('Enable and bound the isolated sandbox explicitly')
-if (ORIGIN,PUBLIC)!=('http://127.0.0.1:8787','http://localhost:5173'):
+if not LOCAL:
     if os.name=='nt' or any(not re.fullmatch(r'https://[a-z0-9.-]+',x) for x in (ORIGIN,PUBLIC)) or ORIGIN==PUBLIC:
         raise RuntimeError('Hosted mode requires Linux, Redis and distinct HTTPS hosts')
+if not (DIST/'index.html').is_file() or not (DIST/'assets').is_dir():
+    raise RuntimeError(f'Missing built frontend dist under {DIST}')
 SAFE={k:v for k,v in os.environ.items() if k.upper() in
-      ('PATH','PATHEXT','SYSTEMROOT','WINDIR','TEMP','TMP','COMSPEC','SYSTEMDRIVE','LANG','LC_ALL')}
+      ('PATH','PATHEXT','SYSTEMROOT','WINDIR','TEMP','TMP','TMPDIR','HOME','COMSPEC','SYSTEMDRIVE','LANG','LC_ALL','TZ')}
+if os.name!='nt':
+    path_parts=[p for p in SAFE.get('PATH','/usr/local/bin:/usr/bin:/bin').split(':') if p]
+    for d in ('/usr/sbin','/sbin'):
+        if d not in path_parts and Path(d).is_dir(): path_parts.append(d)
+    SAFE['PATH']=':'.join(path_parts)
 SAFE.update(PYTHONUNBUFFERED='1',PYTHONUTF8='1',PYTHONNOUSERSITE='1')
 def new(): return secrets.token_urlsafe(40)
 
@@ -67,11 +84,19 @@ class Database:
     def start(self,folder):
         with socket.socket() as s: s.bind(('127.0.0.1',13387))
         init=folder/'start.sql'
-        init.write_text(f"ALTER USER 'root'@'localhost' IDENTIFIED BY '{self.password}';\n")
+        init.write_text(
+            f"ALTER USER 'root'@'localhost' IDENTIFIED BY '{self.password}';\n"
+            f"CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '{self.password}';\n"
+            f"GRANT ALL ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;\n"
+        )
         args=[MYSQL,'--no-defaults','--datadir='+str(folder/'mysql')]
         subprocess.run(args+['--initialize-insecure'],cwd=folder,env=SAFE,check=True)
+        extra=(['--no-monitor','--console'] if os.name=='nt' else
+               ['--socket='+str(folder/'mysql.sock'),'--pid-file='+str(folder/'mysql.pid'),
+                '--performance-schema=0','--innodb-buffer-pool-size=32M',
+                '--innodb-log-buffer-size=4M','--max-connections=40'])
         self.proc=spawn(args+['--port=13387','--mysqlx=0','--bind-address=127.0.0.1','--skip-log-bin',
-             '--init-file='+str(init)]+(['--no-monitor','--console'] if os.name=='nt' else []),folder)
+             '--init-file='+str(init),*extra],folder)
         wait(13387,self.proc)
         self.sql('SELECT 1')
         init.unlink()
@@ -102,7 +127,7 @@ class Sandbox:
         broker_port=port()
         key=secrets.token_hex(32)
         conf=self.folder/'redis.conf'
-        conf.write_text(f'bind 127.0.0.1\nport {broker_port}\nrequirepass {key}\nmaxmemory 64mb\nsave ""\nappendonly no\n')
+        conf.write_text(f'bind 127.0.0.1\nport {broker_port}\ndir {self.folder}\nrequirepass {key}\nmaxmemory 64mb\nsave ""\nappendonly no\n')
         self.broker=spawn([BROKER,str(conf)],self.folder)
         wait(broker_port,self.broker)
         cache=Redis(host='127.0.0.1',port=broker_port,password=key,protocol=2)
@@ -122,7 +147,8 @@ class Sandbox:
         stop(self.broker)
         if self.folder.exists(): shutil.rmtree(self.folder)
         if not re.fullmatch('judge[a-f0-9]{20}',self.name): raise RuntimeError('Invalid allocation')
-        mysql.sql(f'DROP DATABASE IF EXISTS {self.name}',f"DROP USER IF EXISTS '{self.name}'@'127.0.0.1'")
+        if mysql.proc and mysql.proc.poll() is None:
+            mysql.sql(f'DROP DATABASE IF EXISTS {self.name}',f"DROP USER IF EXISTS '{self.name}'@'127.0.0.1'")
 
     def remaining(self):
         return min(self.started+TTL,self.last+IDLE)-time.monotonic()
@@ -150,7 +176,8 @@ async def housekeep():
         await asyncio.sleep(2)
         if (ROOT/'.demo-stop').is_file():
             (ROOT/'.demo-stop').unlink()
-            server.should_exit=True
+            srv=globals().get('server')
+            if srv: srv.should_exit=True
             return
         for box in list(allocated):
             if box not in sessions.values() and not box.closed: continue
@@ -185,6 +212,8 @@ app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 app.mount('/assets',StaticFiles(directory=DIST/'assets'))
 @app.middleware('http')
 async def boundary(request,call_next):
+    if request.method in ('GET','HEAD') and request.url.path=='/healthz':
+        return await call_next(request)
     if request.method=='POST' and request.url.path.startswith('/sandbox/') and request.headers.get('content-length','0')!='0':
         return JSONResponse({'detail':'Unexpected control payload'},413)
     if request.headers.get('host')!=urlsplit(ORIGIN).netloc or (
@@ -197,6 +226,14 @@ async def boundary(request,call_next):
     response.headers.update({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY',
         'X-Content-Type-Options':'nosniff','Permissions-Policy':'camera=(), microphone=(), geolocation=()'})
     return response
+
+@app.api_route('/healthz',methods=['GET','HEAD'])
+async def healthz():
+    try:
+        await asyncio.to_thread(mysql.sql,'SELECT 1')
+        return {'status':'ok'}
+    except Exception:
+        return JSONResponse({'status':'degraded'},503)
 
 def current(request):
     box=sessions.get(request.cookies.get('demo_owner',''))
@@ -251,11 +288,20 @@ async def create(request,prior=None):
         async with box.lock: await box.dispose()
         raise
 
+def client_ip(request:Request)->str:
+    if not SECURE: return request.client.host if request.client else ''
+    for h in ('cf-connecting-ip','x-real-ip','true-client-ip'):
+        v=(request.headers.get(h) or '').strip()
+        if v: return v
+    xff=(request.headers.get('x-forwarded-for') or '').strip()
+    if xff: return xff.split(',')[0].strip()
+    return request.client.host if request.client else ''
+
 @app.post('/sandbox/start')
 async def start(request:Request):
     if request.headers.get('x-demo-start')!='1': raise HTTPException(403)
     if request.cookies.get('demo_owner') in sessions: raise HTTPException(409,'Resume your existing demo.')
-    ip=request.headers.get('x-real-ip') if SECURE else request.client.host
+    ip=client_ip(request)
     if not ip: raise HTTPException(403)
     limit(attempts.setdefault(ip,deque()),CREATES,600)
     return await asyncio.shield(create(request))
@@ -290,7 +336,7 @@ async def change(action,request,role):
         await box.dispose()
         if action=='reset': return await create(request,box)
         response=JSONResponse({'public':PUBLIC})
-        for key in ('demo_owner','demo_login'): response.delete_cookie(key)
+        for key in ('demo_owner','demo_login'): response.delete_cookie(key,httponly=True,secure=SECURE,samesite='strict')
         return response
 
 @app.api_route('/api/v1/{path:path}',methods=['GET','POST'])
@@ -325,7 +371,8 @@ async def api(path:str,request:Request):
     response=StreamingResponse(stream(),status_code=result.status_code,headers={k:v for k,v in result.headers.items()
         if k in ('content-type','content-disposition','content-security-policy','x-accel-buffering')})
     if 'session' in result.cookies: cookie(response,'demo_login',result.cookies['session'])
-    if 'set-cookie' in result.headers and 'session' not in result.cookies: response.delete_cookie('demo_login')
+    if 'set-cookie' in result.headers and 'session' not in result.cookies:
+        response.delete_cookie('demo_login',httponly=True,secure=SECURE,samesite='strict')
     return response
 
 @app.get('/sample-bearing.pdf')
@@ -340,5 +387,6 @@ def index(path:str):
         headers={'Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
 
 if __name__=='__main__':
-    server=uvicorn.Server(uvicorn.Config(app,host='127.0.0.1',port=8787,access_log=False,proxy_headers=False))
+    server=uvicorn.Server(uvicorn.Config(app,host=HOST,port=PORT,access_log=False,proxy_headers=SECURE,
+        forwarded_allow_ips='*' if SECURE else '127.0.0.1'))
     server.run()

@@ -1,7 +1,9 @@
 # Netlify frontend
 
-Build base directory frontend, build command npm run build and publish directory dist. Configure same-origin /api rewrite in netlify.toml to the actual Render HTTPS domain. Replace YOUR-RENDER-API with the deployed hostname and confirm Netlify accepts cookie forwarding for the selected plan. Never proxy SSE through a layer that buffers the event stream.
+Build base directory `frontend`, build command `npm run build`, preview command `npm run preview`, and publish directory `dist`.
 
-The browser then sees same-origin cookie requests while backend middleware accepts the exact Netlify APP_URL. Configure HTTPS and custom domain after site creation. SPA fallback routes to index.html. VITE_PUBLIC_ORIGIN is public. Cloudinary secrets never belong in Netlify.
-
-Cookie and proxy behavior must be tested against actual Netlify before claiming cross-domain readiness. If Netlify proxy cannot preserve Set-Cookie and streaming, use a same-site custom domain gateway or serve frontend and API under one parent domain with Secure SameSite cookies.
+- [`netlify.toml`](../../netlify.toml) proxies `/api/*` with status `200` (`force = true`) to the production Render backend (`https://sparelink-0eos.onrender.com/api/:splat`) and routes unmatched paths to `/index.html` for React Router SPA navigation.
+- Set build-time environment variables in Netlify:
+  - `VITE_PUBLIC_ORIGIN=https://sparelinkk.netlify.app`
+  - `VITE_DEMO_ORIGIN=https://ACTUAL-DEMO-SERVICE.onrender.com` (set **after** creating the isolated Render demo service and observing its exact hostname; clear and redeploy to hide the Live Demo CTA cleanly).
+- Verify cookie forwarding (`HttpOnly`, `Secure`, `SameSite`), CSRF header pass-through (`X-CSRF`, `X-Workspace`), and unbuffered SSE streaming against live Netlify after each deploy. Secret keys (MySQL, Upstash Redis, Cloudinary, SMTP, `SESSION_SECRET`) never belong in Netlify variables.

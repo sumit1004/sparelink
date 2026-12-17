@@ -25,4 +25,19 @@ Configure secrets in Render service groups. Never add secrets to Netlify VITE va
 | ORPHAN_HOURS | Optional | Pending upload cleanup horizon. |
 | CELERY_CONCURRENCY | Optional | Worker concurrency. |
 
-Netlify gets VITE_PUBLIC_ORIGIN and optionally VITE_DEMO_ORIGIN only. Frontend API requests use same-origin /api through Netlify proxy. Never provide CLOUDINARY_API_SECRET or server secrets to Vite.
+Netlify gets `VITE_PUBLIC_ORIGIN` (`https://sparelinkk.netlify.app`) and optionally `VITE_DEMO_ORIGIN` (`https://ACTUAL-DEMO-SERVICE.onrender.com`) only. Frontend API requests use same-origin `/api` through Netlify proxy. Never provide `CLOUDINARY_API_SECRET` or server secrets to Vite.
+
+## Isolated Live Demo Gateway (`sparelink-demo`)
+
+Configure on the standalone Render `sparelink-demo` web service only (never attach production DB, Upstash Redis, Cloudinary, SMTP, or `SESSION_SECRET`):
+
+| Variable | Value / Purpose |
+| --- | --- |
+| `DEMO_ENABLED` | `1` (required to enable the gateway) |
+| `DEMO_ORIGIN` | Assigned Render HTTPS origin (e.g., `https://ACTUAL-DEMO-SERVICE.onrender.com`, no trailing slash) |
+| `DEMO_PUBLIC` | Exact Netlify origin (`https://sparelinkk.netlify.app`) |
+| `DEMO_SECONDS` | Max sandbox session TTL in seconds (`3600`, max `10800`) |
+| `DEMO_IDLE` | Inactivity expiration seconds (`1200`) |
+| `DEMO_CAPACITY` | Max concurrent active sandboxes (`1` recommended on Render `1c-2gb`) |
+| `DEMO_STARTS` | Max sandbox starts per IP per 10 minutes (`10`) |
+| `DEMO_RESETS` | Max sandbox resets per session per 5 minutes (`3`) |

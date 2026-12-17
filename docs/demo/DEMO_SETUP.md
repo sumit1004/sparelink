@@ -17,7 +17,7 @@ $env:DEMO_ENABLED='1'
 
 ## Configuration
 
-DEMO_ENABLED must equal 1. DEMO_ORIGIN and DEMO_PUBLIC are exact origins. The local pair defaults to the addresses above. The gateway serves both the built UI and its relative API on port 8787. The separate database uses loopback 13387. Each sandbox gets two free high ports. Avoid conflicting services. No new Windows service or firewall rule is needed.
+DEMO_ENABLED must equal 1. DEMO_ORIGIN and DEMO_PUBLIC are exact origins. The local pair defaults to the addresses above. The gateway serves both the built UI and its relative API on `127.0.0.1:8787` locally (or `0.0.0.0:$PORT` on Render when hosted `https://` `DEMO_ORIGIN` and `DEMO_PUBLIC` are set). `GET`/`HEAD /healthz` checks gateway MySQL readiness. Use `npm.cmd run preview --prefix frontend` to verify built static bundles locally. The separate database uses loopback 13387. Each sandbox gets two free high ports. Avoid conflicting services. No new Windows service or firewall rule is needed.
 
 DEMO_CAPACITY defaults to 3 with range 1–8. DEMO_SECONDS defaults to 3,600 with a maximum of 10,800. DEMO_IDLE defaults to 1,200 seconds of API inactivity, from 10 seconds through the absolute lifetime. DEMO_STARTS allows 10 starts per IP in 10 minutes with range 1–100. DEMO_RESETS allows three resets per five minutes with range 1–10. Reset keeps the absolute deadline. Status polling does not extend the lifetime. The countdown displays the earlier deadline.
 

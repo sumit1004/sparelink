@@ -12,7 +12,7 @@ GitHub Actions CI checks frontend type/build and backend adapter tests; it does 
 
 ## Live Demo
 
-Open [the local landing page](http://localhost:5173), select **Explore Live Demo**, then **Start sandbox**. The [local demo](http://127.0.0.1:8787/demo) is a separate service. No public URL has been deployed. See [setup](docs/demo/DEMO_SETUP.md) and [deployment](docs/demo/DEMO_DEPLOYMENT_GUIDE.md).
+Open [the local landing page](http://localhost:5173), select **Explore Live Demo**, then **Start sandbox**. The [local demo](http://127.0.0.1:8787/demo) is a separate service (`backend/demo_server.py`) with hosted Linux container packaging in [`Dockerfile.demo`](Dockerfile.demo) and Netlify build-time origin gating (`VITE_PUBLIC_ORIGIN` + `VITE_DEMO_ORIGIN`). See [setup](docs/demo/DEMO_SETUP.md) and [deployment](docs/demo/DEMO_DEPLOYMENT_GUIDE.md).
 
 Choose **Complete workflow simulation** for the alternative bearing exercise. Inspect the ladder, switch to supplier staff, offer a replacement, review the evidence as technical staff and request a hold as procurement. Accept, dispatch, inspect and restore before opening reports. Other exercises cover internal transfers, exact supply, dealer fallback, peer loans, competing reservations and business approval.
 
@@ -198,6 +198,8 @@ In a separate terminal from the repository root, Vite proxies /api requests to p
 Set-Location frontend
 npm.cmd install
 npm.cmd run dev
+npm.cmd run build
+npm.cmd run preview
 ```
 
 ## Deployment boundaries

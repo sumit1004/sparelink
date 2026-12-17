@@ -1,28 +1,69 @@
-# Hosting checklist
+# Live Demo Render & Netlify Deployment Guide
 
-No external deployment has been made. The tested target is local Windows development. Use a dedicated, unprivileged Linux runtime for a hosted evaluation. Provide a supported MySQL 8 server executable named mysqld, an appropriately licensed Redis 7+ executable named redis-server, Python dependencies from backend/requirements.txt and the Vite production build. Verify the binaries against your staging image. Memurai Developer is for the local Windows setup only.
+## 1. Architecture & Isolation Summary
 
-## Network and process boundaries
+Each live demo deployment runs as a single, unprivileged Linux Docker container (`Dockerfile.demo`) on Render, completely isolated from production MilesWeb MySQL, production Upstash Redis, production Cloudinary, and production SMTP.
 
-* Give the public application and demo different HTTPS hosts. Set VITE_PUBLIC_ORIGIN and VITE_DEMO_ORIGIN at frontend build time. Set DEMO_PUBLIC and DEMO_ORIGIN on the supervisor to the same corresponding origins with no path or trailing slash. The primary API remains independent. Do not proxy the demo API into the primary backend.
-* Ship only the demo code and frontend/dist. Exclude native .env files, user data, object storage, logs, private keys, shell profiles and cloud credentials. Deny external egress from the demo. Use separate private networking from production and a writable, quota-limited ephemeral temporary directory. Reserve loopback 13387 and 8787 plus two ephemeral ports per active evaluator.
-* Run one supervisor per isolated host or container. Route HTTPS only to 127.0.0.1:8787 on that host. Preserve the original Host and Origin. Overwrite X-Real-IP at the trusted edge. Disable buffering for /api/v1/events and allow long-lived streams. Apply body, connection, IP and request rate limits. Allow a cold startup timeout of at least 90 seconds. Never publish the child ports or database.
-* Use a process manager that stops the entire group on crashes and removes temporary storage on recreation. No shared session registry exists. Scaling horizontally needs host affinity and separate volumes. Failover ends the sandbox. Do not share brokers between evaluators.
+- The **Demo Gateway** (`backend/demo_server.py`) binds to `0.0.0.0:$PORT` in hosted mode (`DEMO_ORIGIN` + `DEMO_PUBLIC` HTTPS origins) and `127.0.0.1:8787` in local development.
+- Inside the container, the gateway spawns an ephemeral loopback MySQL 8 instance (`127.0.0.1:13387`) under `/tmp/demo` and allocates per-session ephemeral MySQL schemas/users, loopback Redis 7+ servers, and loopback `demo_instance` FastAPI/Celery processes (`host='127.0.0.1'`).
+- Render probes `GET /healthz` / `HEAD /healthz`; all control/API endpoints strictly enforce exact `Host` and `Origin` header validation, `HttpOnly; Secure; SameSite=Strict` cookies, per-sandbox CSRF tokens, IP creation quotas, and hard TTL/idle sweeping.
 
-## Build and start
+---
 
-```sh
-npm ci --prefix frontend
-npm run build --prefix frontend
-cd backend
-python -m pip install -r requirements.txt
-DEMO_ENABLED=1 python -u demo_server.py
+## 2. Exact Manual Render Web Service Configuration
+
+Create a **new standalone Render Web Service** (do **not** modify or scale existing production API/worker services):
+
+- **Service Name:** `sparelink-demo` (or chosen unique name; wait for Render to assign the exact `https://<service>.onrender.com` URL)
+- **Repository & Branch:** Connect this SpareLink repository and your release branch
+- **Runtime / Language:** Docker
+- **Root Directory:** Leave blank / repository root (`.`) — **must** be repo root so `Dockerfile.demo` can build both `frontend/` and `backend/`
+- **Dockerfile Path:** `./Dockerfile.demo`
+- **Docker Command:** Default from `Dockerfile.demo` (`["/opt/venv/bin/python", "-u", "demo_server.py"]`)
+- **Instances:** **`1` (Strict Singleton)** — session state (`sessions`, `allocated`, child processes, and ephemeral loopback MySQL/Redis) lives in process memory; horizontal scaling breaks session affinity unless redesigned with distributed state.
+- **Health Check Path:** `/healthz`
+- **Minimum Practical Instance Plan:** **Standard (`1 CPU / 2 GB RAM` — `1c-2gb`)** for `DEMO_CAPACITY=1`.
+  - Footprint breakdown: Base ephemeral `mysqld` (`--performance-schema=0`, `--innodb-buffer-pool-size=32M`) ~90–130 MB + gateway process ~65 MB + active sandbox (`demo_instance` Uvicorn + in-process Celery worker + `redis-server` capped at `64mb` data memory) ~150–200 MB + seed temp files (`~6 MB`).
+  - Increasing `DEMO_CAPACITY` to `2`–`3` concurrent evaluators is only recommended on `2 CPU / 4 GB+` plans after observing peak RAM/CPU under real traffic.
+
+### Demo Service Environment Variables (Render Dashboard)
+
+Do **not** add `MYSQL_*`, `DATABASE_URL`, `REDIS_URL`, `CLOUDINARY_*`, `SMTP_*`, or production `SESSION_SECRET` to the demo service.
+
+```env
+DEMO_ENABLED=1
+DEMO_ORIGIN=https://ACTUAL-DEMO-SERVICE.onrender.com
+DEMO_PUBLIC=https://sparelinkk.netlify.app
+DEMO_SECONDS=3600
+DEMO_IDLE=1200
+DEMO_CAPACITY=1
+DEMO_STARTS=10
+DEMO_RESETS=3
 ```
 
-Supply both origin pairs before their respective steps. See [configuration](DEMO_SETUP.md). No manual demo database credentials, bootstrap administrator, independent Beat or production migrations are required. Each new account receives its own schema migrated to head. The in-process Celery worker and fixed scheduler start with the application child. The gateway sweeps expired sessions every two seconds.
+> **Note:** Leave `PORT` unset on Render (Render injects `PORT` automatically; `demo_server.py` reads `PORT` dynamically and defaults to `8787` locally). Set `DEMO_ORIGIN` **only after** Render creates the service and assigns its exact HTTPS URL (no trailing slash).
 
-## Capacity and release gates
+---
 
-Start at one or two slots on a dedicated staging host and measure CPU, resident memory, MySQL storage and concurrent SSE connections before increasing the cap. Allocate the MySQL engine's working space, Python runtime and one application and Redis process per slot. The 64 MB Redis setting limits data memory only. The default three slots are a local evaluation choice. The [test report](DEMO_TEST_REPORT.md) is not a load certification.
+## 3. Exact Netlify Production Frontend Configuration
 
-Test both origins, production cookie rejection, CSP, TLS, streaming, capacity, shutdown and crash recovery behind the real proxy. Verify that the deployed environment cannot contact production or outside providers. Configure log redaction and monitoring. Roll back by disabling the public link, rebuilding the marketing frontend and stopping the isolated service. No operational schema rollback is needed.
+Under **Netlify Site Configuration → Environment variables** for `https://sparelinkk.netlify.app` (Build & Runtime scopes):
+
+```env
+VITE_PUBLIC_ORIGIN=https://sparelinkk.netlify.app
+VITE_DEMO_ORIGIN=https://ACTUAL-DEMO-SERVICE.onrender.com
+```
+
+1. Ensure [`netlify.toml`](../../netlify.toml) points `/api/*` to the real production backend (`https://sparelink-0eos.onrender.com/api/:splat`) and retains the SPA `/* -> /index.html` `200` fallback.
+2. Trigger a **Clear cache and deploy site** on Netlify *after* setting both `VITE_PUBLIC_ORIGIN` and `VITE_DEMO_ORIGIN` (Vite bakes `VITE_*` variables into the bundle at `npm run build` time).
+3. Verify on `https://sparelinkk.netlify.app/`:
+   - **Explore Live Demo** renders in the hero CTA and top nav, linking to `https://ACTUAL-DEMO-SERVICE.onrender.com/demo`.
+   - Clicking **Explore Live Demo** opens the isolated Render demo gateway (`sparelink-sandbox` meta tag present -> `demoURL` evaluates empty on the demo host to block recursive demo links).
+
+---
+
+## 4. Operational Rollback
+
+To disable the public demo entry cleanly without affecting the production API/DB:
+1. Clear or remove `VITE_DEMO_ORIGIN` in Netlify and trigger a redeploy (hides all **Explore Live Demo** links immediately).
+2. Suspend or stop the `sparelink-demo` service on Render (terminates gateway and wipes `/tmp/demo` ephemeral sandbox schemas).

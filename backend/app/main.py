@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from .operations import *
 
@@ -64,5 +65,18 @@ async def stream(request:Request):
                     except HTTPException: break
                     yield 'data: refresh\n\n' if msg else ': keepalive\n\n'
     return StreamingResponse(events(),media_type='text/event-stream',headers={'X-Accel-Buffering':'no'})
+
+def check_health():
+    with Session() as s:
+        s.execute(text('SELECT 1'))
+    bus.ping()
+    return {'status':'ok','mysql':'ok','redis':'ok'}
+
+@api.get('/health')
+async def health():
+    try:
+        return await asyncio.to_thread(check_health)
+    except Exception:
+        return JSONResponse({'status':'degraded'},503)
 
 app.include_router(api)

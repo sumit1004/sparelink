@@ -205,10 +205,12 @@ def reports(side:Literal['buyer','supplier']='buyer',start:date|None=None,end:da
         if location: q=q.filter(Incident.id.in_(select(Offer.request).where(Offer.location==location,Offer.supplier==a.bid)))
     requests=q.all()
     active=[r for r in requests if r.state not in (*FINAL,'draft','unsuccessful')]
-    ids=[r.id for r in requests]
-    targets=rows(s,Target,Target.request.in_(ids),Target.supplier==a.bid if supplier else True).all()
-    offers=rows(s,Offer,Offer.request.in_(ids),Offer.supplier==a.bid if supplier else True).all()
-    bookings=rows(s,Reservation,Reservation.request.in_(ids),Reservation.supplier==a.bid if supplier else True).all()
+    req_map={r.id:r for r in requests}
+    ids=list(req_map)
+    targets=rows(s,Target,Target.request.in_(ids),Target.supplier==a.bid if supplier else True).all() if ids else []
+    offers=rows(s,Offer,Offer.request.in_(ids),Offer.supplier==a.bid if supplier else True).all() if ids else []
+    bookings=rows(s,Reservation,Reservation.request.in_(ids),Reservation.supplier==a.bid if supplier else True).all() if ids else []
+    offer_map={o.id:o for o in offers}
     accepted=[b for b in bookings if b.accepted]
     done=[b for b in accepted if b.state=='fulfilled']
     inspected=[b for b in bookings if b.inspection]
@@ -216,13 +218,13 @@ def reports(side:Literal['buyer','supplier']='buyer',start:date|None=None,end:da
     if supplier:
         values=Counter()
         for b in done:
-            o=get(s,Offer,b.offer)
+            o=offer_map.get(b.offer) or get(s,Offer,b.offer)
             if o.price is not None: values[o.currency]+=o.price*b.quantity
         metrics.update(incoming=len(targets),awaiting_response=sum(t.state in ('sent','reviewed') for t in targets),submitted_offers=len(offers),
             inventory_listings=rows(s,Stock,Stock.business==a.bid,Stock.archived==False).count(),fulfilled_value=dict(values) or None)
     else:
         metrics.update(active_breakdowns=len(active),critical=sum(r.urgency=='critical' or r.severity=='critical' for r in active),
-            sourcing=sum(r.state in ACTIVE for r in active),eligible_offers=sum('score' in o.ranking and get(s,Incident,o.request).state in ACTIVE for o in offers),
+            sourcing=sum(r.state in ACTIVE for r in active),eligible_offers=sum('score' in o.ranking and req_map[o.request].state in ACTIVE for o in offers),
             incoming_parts=sum(bool(b.handover and not b.received) for b in bookings))
     response=[]
     useful=[]
@@ -242,12 +244,19 @@ def reports(side:Literal['buyer','supplier']='buyer',start:date|None=None,end:da
     if not supplier:
         performance.update(first_useful_minutes=average(useful),first_eligible_minutes=average(eligible),eligible_match_pct=ratio(len(eligible),len(ids)),
             handover_pct=ratio(sum(bool(b.handover) for b in bookings),len(bookings)),restoration_minutes=average([r.restored-r.occurred for r in requests if r.restored]),
-            estimate_error_minutes=average([abs(b.received-o.eta) for b in bookings if b.received and (o:=get(s,Offer,b.offer)).eta]))
+            estimate_error_minutes=average([abs(b.received-o.eta) for b in bookings if b.received and (o:=offer_map.get(b.offer) or get(s,Offer,b.offer)).eta]))
+    vendor_bids=list({t.supplier for t in targets})
+    vendor_names={b.id:b.name for b in rows(s,Business,Business.id.in_(vendor_bids))} if vendor_bids else {}
     vendors=[]
-    for bid in set(t.supplier for t in targets):
+    for bid in vendor_bids:
         group=[t for t in targets if t.supplier==bid]
-        vendors.append(dict(name=get(s,Business,bid).name,requests=len(group),responses=sum(t.state=='responded' for t in group),fulfilled=sum(b.supplier==bid for b in done)))
-    failures=[] if supplier else [dict(request=r.id,reason=(e.info.get('reason') or e.action) if (e:=rows(s,Event,Event.request==r.id,Event.business==a.bid).order_by(Event.id.desc()).first()) else None) for r in requests if r.state=='unsuccessful']
+        vendors.append(dict(name=vendor_names.get(bid),requests=len(group),responses=sum(t.state=='responded' for t in group),fulfilled=sum(b.supplier==bid for b in done)))
+    failed_ids=[r.id for r in requests if r.state=='unsuccessful']
+    fail_event_map={}
+    if not supplier and failed_ids:
+        for e in rows(s,Event,Event.request.in_(failed_ids),Event.business==a.bid).order_by(Event.id.desc()):
+            fail_event_map.setdefault(e.request,e)
+    failures=[] if supplier else [dict(request=r.id,reason=(e.info.get('reason') or e.action) if (e:=fail_event_map.get(r.id)) else None) for r in requests if r.state=='unsuccessful']
     return dict(metrics=metrics,performance=performance,vendors=vendors,failures=failures,
         trends=[dict(date=k,count=v) for k,v in sorted(Counter(x.created.strftime('%Y-%m') for x in (targets if supplier else requests)).items())],
         pools=Counter(t.pool for t in targets),urgency=Counter(r.urgency for r in active),

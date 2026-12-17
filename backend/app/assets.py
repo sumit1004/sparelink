@@ -5,6 +5,7 @@ from pydantic import ValidationError
 import json, csv, io, boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
+from sqlalchemy import insert as sql_insert
 from .business import *
 
 _s3_client=None
@@ -46,6 +47,7 @@ def upload(file:UploadFile,a=Auth):
     return dict(id=d.id)
 
 def bind(a,files,obj,version=1):
+    if not files: return
     for id in files:
         d=a.own(Document,id,True)
         require(d.actor==a.uid and not d.entity,'Upload unavailable')
@@ -238,29 +240,46 @@ def inventory_import(file:UploadFile,a=Auth):
     a.need('stock')
     raw=file.file.read(5000001)
     require(len(raw)<=5000000,'CSV exceeds 5 MB')
+    active_locs={l.id for l in rows(a.s,Location,Location.business==a.bid,Location.archived==False)}
+    active_cats={c.id for c in rows(a.s,Category,Category.archived==False)}
     errors=[]
-    count=0
+    valid=[]
     try:
         reader=csv.DictReader(io.StringIO(raw.decode('utf-8-sig')),strict=True)
         for i,line in enumerate(reader,2):
             require(i<=5001,'Limit imports to 5000 rows')
             try:
-                with a.s.begin_nested():
-                    if None in line: raise ValueError('Unexpected extra columns')
-                    line['specs']=json.loads(line.get('specs') or '{}')
-                    p=Item(**{k:v for k,v in line.items() if v!='' and k!='files' and k})
-                    record_item(a,p)
-                    count+=1
+                if None in line: raise ValueError('Unexpected extra columns')
+                line['specs']=json.loads(line.get('specs') or '{}')
+                p=Item(**{k:v for k,v in line.items() if v!='' and k!='files' and k})
+                require(p.location in active_locs,'Access denied')
+                require(p.category in active_cats,'Category archived')
+                valid.append(p)
             except (ValidationError,ValueError,HTTPException) as e:
                 errors.append(dict(row=i,error='; '.join(str(x['loc'])+' '+x['msg'] for x in e.errors()) if isinstance(e,ValidationError) else getattr(e,'detail','Invalid JSON')))
     except (UnicodeError,csv.Error):
         raise HTTPException(422,'Invalid UTF-8 CSV')
+    count=len(valid)
     require(count or errors,'Include a header and at least one row')
+    for start in range(0,count,500):
+        batch=valid[start:start+500]
+        parts_batch=[Part(business=a.bid,**p.model_dump(include={'manufacturer','category','number','specs'})) for p in batch]
+        a.s.add_all(parts_batch)
+        a.s.flush()
+        stocks_batch=[Stock(business=a.bid,part=pt.id,quantity=p.quantity,reserved=0,location=p.location,bin=p.bin,condition=p.condition,visibility=p.visibility) for p,pt in zip(batch,parts_batch)]
+        a.s.add_all(stocks_batch)
+        a.s.flush()
+        ts=now()
+        a.s.execute(sql_insert(Movement),[dict(stock=st.id,actor=a.uid,delta=p.quantity,held=0,reason='Listing saved',created=ts,updated=ts) for p,st in zip(batch,stocks_batch)])
+        a.s.execute(sql_insert(Event),[dict(business=a.bid,actor=a.uid,action='Inventory saved',entity=Stock.__tablename__,ref=st.id,info={},sent=False,notify=False,created=ts,updated=ts) for st in stocks_batch])
     return add(a.s,Import(business=a.bid,actor=a.uid,count=count,errors=errors))
+
+_STOCK_COLS=tuple(k for k in Stock.__table__.columns.keys() if k not in ('password','secret','path','payload','key'))
+_PART_COLS=('category','manufacturer','number','specs')
 
 def listing(s,x,part=None):
     p=part or get(s,Part,x.part)
-    return dict(**view(x),**view(p,'category','manufacturer','number','specs'),available=x.quantity-x.reserved,
+    return dict(**{k:getattr(x,k) for k in _STOCK_COLS},**{k:getattr(p,k) for k in _PART_COLS},available=x.quantity-x.reserved,
         status='unavailable' if x.quantity<=x.reserved else 'confirmed' if x.confirmed else 'unconfirmed')
 
 @api.get('/inventory')

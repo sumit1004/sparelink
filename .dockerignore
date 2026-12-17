@@ -1,0 +1,14 @@
+.git
+.env*
+/env
+**/.env*
+**/.venv
+**/node_modules
+**/__pycache__
+**/private
+**/.audit-*
+**/.native*
+**/.demo-*
+**/dist
+*.sql
+*.dump

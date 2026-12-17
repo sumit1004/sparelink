@@ -4,6 +4,12 @@ SpareLink coordinates an industrial breakdown from the first maintenance report 
 
 See [the Windows audit, fixes and verification matrix](AUDIT.md) for evidence, scope and remaining gaps. The application starts without business data. Test fixtures require the separate disposable stack.
 
+## Cloud deployment preparation
+
+Cloud configuration is prepared but no cloud account has been provisioned. The production target uses Netlify for the SPA and Render for the API, Celery worker, Beat and Redis-compatible Key Value. Keep MySQL on Railway MySQL 8 or a separately operated persistent service. Cloudinary is the configured production storage provider. See the [deployment guide](docs/deployment/DEPLOYMENT_GUIDE.md), [release assessment](docs/deployment/RELEASE_READINESS.md), and [remaining manual steps](docs/deployment/READY_TO_DEPLOY_CHECKLIST.md). Live website: not deployed. Public demo: not deployed. Demo video: not recorded.
+
+GitHub Actions CI checks frontend type/build and backend adapter tests; it does not replace MySQL-backed integration or hosted provider verification.
+
 ## Live Demo
 
 Open [the local landing page](http://localhost:5173), select **Explore Live Demo**, then **Start sandbox**. The [local demo](http://127.0.0.1:8787/demo) is a separate service. No public URL has been deployed. See [setup](docs/demo/DEMO_SETUP.md) and [deployment](docs/demo/DEMO_DEPLOYMENT_GUIDE.md).

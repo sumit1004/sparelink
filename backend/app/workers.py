@@ -62,7 +62,7 @@ def schedule():
             job(s,'expire_offer',o.id,f'offer:{o.id}:{o.version}',{'version':o.version})
         for b in rows(s,Reservation,Reservation.state.in_(['accepted','pending']),Reservation.expires<=now(),Reservation.handover==None):
             job(s,'expire',b.id,f'release:{b.id}')
-        for d in rows(s,Document,Document.entity==None,Document.created<now()-timedelta(hours=int(env('ORPHAN_HOURS','24')))):
+        for d in rows(s,Document,Document.entity==None,Document.deleted==False,Document.created<now()-timedelta(hours=int(env('ORPHAN_HOURS','24')))):
             job(s,'cleanup',d.id,f'cleanup:{d.id}')
         rows(s,Job,Job.state=='done',Job.kind=='assess',Job.updated<now()-timedelta(days=2)).delete(synchronize_session=False)
 
@@ -87,8 +87,8 @@ def execute(s,j):
     elif j.kind=='cleanup':
         d=get(s,Document,j.ref,True)
         if not d.entity:
-            storage(d.path,'delete')
-            s.delete(d)
+            storage(d.path,'delete',provider=d.provider)
+            d.deleted=True
     elif j.kind=='onboarding_mail':
         b=get(s,Business,j.ref)
         recipient=j.payload.get('email')

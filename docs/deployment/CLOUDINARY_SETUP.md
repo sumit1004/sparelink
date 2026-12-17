@@ -1,0 +1,13 @@
+# Cloudinary setup
+
+The production adapter stores uploads as authenticated raw assets in a configured Cloudinary folder. Application authorization still runs before the existing evidence endpoint streams bytes. No permanent provider URL is returned to the browser. The server generates a short-lived signed download URL and streams the response. The database records provider, asset ID, public ID, resource type, delivery type, byte size and deletion marker.
+
+Use separate Cloudinary product environments for production and demo. Configure a signed backend upload. Never use an unsigned client preset. Enable PDF delivery in account security settings if required by your plan. Raw authenticated PDFs preserve original bytes. Confirm the account permits authenticated raw delivery before cutover. Image previews should use a separate explicit image upload path.
+
+Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET, CLOUDINARY_FOLDER and STORAGE_PROVIDER=cloudinary. Rotate compromised credentials. Never add secret to Netlify.
+
+Legacy local or S3 files keep their old provider association. Existing records are backfilled as local by migration 003, or as S3 when S3_BUCKET is present during migration. Apply migration 003 first, configure the source provider and Cloudinary credentials, then from `backend/` run `python migrate_assets.py` (dry run) followed by `python migrate_assets.py --apply`. The resumable utility verifies SHA-256 before updating each row and never deletes source files. S3 migration additionally requires `pip install -r requirements-legacy-s3.txt`. Keep originals and a database backup until live authorization checks pass; source cleanup is a separate, manually authorized operation.
+
+Live Cloudinary testing is pending credentials. Offline adapter provider tests should mock upload/download/delete, request timeout and Cloudinary error responses. A production smoke test must upload a synthetic PDF and image, check bytes and metadata, check another business is denied, and delete only the synthetic assets. The current generic upload API accepts PDF, JPEG and PNG only. Image and CSV business features requiring distinct upload behavior need a verified product path before claiming coverage.
+
+Cloudinary's documentation states PDFs upload as image resources by default and authenticated/private delivery can use signed, time-limited download URLs. This adapter chooses raw for byte-preserving documents. Verify Cloudinary account restrictions for raw PDFs in the target account. [Upload API](https://cloudinary.com/documentation/image_upload_api_reference) · [Private media access](https://cloudinary.com/documentation/control_access_to_media).

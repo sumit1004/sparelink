@@ -34,7 +34,7 @@ def preflight():
         print('Native services using Redis API',version,'on port',bus.connection_pool.connection_kwargs.get('port'))
     except Exception:
         raise SystemExit('Redis unavailable. Check REDIS_URL and the Windows Redis service.') from None
-    if not env('S3_BUCKET'):
+    if env('STORAGE_PROVIDER','local')=='local':
         try:
             root=Path(env('STORAGE_PATH'))
             root.mkdir(exist_ok=True,parents=True)

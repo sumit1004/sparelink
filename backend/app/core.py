@@ -34,6 +34,20 @@ SECRET=env('SESSION_SECRET')
 ORIGIN=env('APP_URL','http://localhost:5173').rstrip('/')
 ORIGINS=[s.strip().rstrip('/') for s in env('ALLOWED_ORIGINS',ORIGIN).split(',')]
 if len(SECRET)<32: raise RuntimeError('Set a stable SESSION_SECRET of at least 32 characters')
+if env('ENVIRONMENT')=='production':
+    if SECRET.lower() in ('change-me','changeme','secret','development-secret') or not env('MYSQL_PASSWORD'):
+        raise RuntimeError('Production requires a unique SESSION_SECRET and MYSQL_PASSWORD')
+    if not env('APP_URL').startswith('https://') or not all(x.startswith('https://') for x in ORIGINS):
+        raise RuntimeError('Production APP_URL and ALLOWED_ORIGINS require HTTPS')
+    if env('STORAGE_PROVIDER','cloudinary')!='cloudinary':
+        raise RuntimeError('Production STORAGE_PROVIDER must be cloudinary')
+    if not all(env(k) for k in ('CLOUDINARY_CLOUD_NAME','CLOUDINARY_API_KEY','CLOUDINARY_API_SECRET')):
+        raise RuntimeError('Production Cloudinary credentials are required')
+    redis_url=urlsplit(env('REDIS_URL'))
+    if redis_url.scheme!='rediss' or not redis_url.hostname:
+        raise RuntimeError('Production REDIS_URL must be the private TLS (rediss://) service URL')
+    if not all(env(k) for k in ('SMTP_HOST','SMTP_USER','SMTP_PASSWORD','SMTP_FROM')):
+        raise RuntimeError('Production SMTP_HOST, SMTP_USER, SMTP_PASSWORD and SMTP_FROM are required')
 if ORIGIN not in ORIGINS or any(urlsplit(s).scheme not in ('http','https') or not urlsplit(s).hostname or urlsplit(s).path for s in ORIGINS):
     raise RuntimeError('ALLOWED_ORIGINS must include APP_URL and contain exact HTTP(S) origins')
 if env('ENVIRONMENT')=='production' and any(not x.startswith('https://') for x in ORIGINS):

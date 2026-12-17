@@ -2,9 +2,7 @@ from pathlib import Path
 from fastapi import UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
-import json, csv, io, boto3
-from botocore.config import Config
-from botocore.exceptions import ClientError
+import json, csv, io, cloudinary, cloudinary.uploader, cloudinary.utils, httpx
 from sqlalchemy import insert as sql_insert
 from .business import *
 
@@ -12,18 +10,49 @@ _s3_client=None
 def _s3():
     global _s3_client
     if _s3_client is None:
+        try:
+            import boto3
+            from botocore.config import Config
+        except ImportError as exc:
+            raise RuntimeError('Legacy S3 files require the optional boto3 package') from exc
         _s3_client=boto3.client('s3',endpoint_url=env('S3_ENDPOINT') or None,config=Config(connect_timeout=5,read_timeout=20,retries={'max_attempts':2}))
     return _s3_client
 
-def storage(key,mode,body=None):
-    if env('S3_BUCKET'):
+def storage(key,mode,body=None,provider=None,overwrite=False):
+    provider=provider or env('STORAGE_PROVIDER','local')
+    if provider=='cloudinary':
+        if not all(env(k) for k in ('CLOUDINARY_CLOUD_NAME','CLOUDINARY_API_KEY','CLOUDINARY_API_SECRET')):
+            raise RuntimeError('Cloudinary credentials are required for cloudinary storage')
+        cloudinary.config(cloud_name=env('CLOUDINARY_CLOUD_NAME'),api_key=env('CLOUDINARY_API_KEY'),
+                          api_secret=env('CLOUDINARY_API_SECRET'),secure=True)
+        public_id=env('CLOUDINARY_FOLDER','sparelink')+'/'+key
+        if mode=='put':
+            result=cloudinary.uploader.upload(body,public_id=public_id,resource_type='raw',
+                type='authenticated',overwrite=overwrite,unique_filename=False,timeout=20)
+            return result
+        if mode=='get':
+            url=cloudinary.utils.private_download_url(public_id,'',
+                resource_type='raw',type='authenticated',expires_at=int(now().timestamp())+int(env('SIGNED_DOWNLOAD_SECONDS','120')))
+            response=httpx.get(url,timeout=25,follow_redirects=False)
+            if response.status_code==404: raise FileNotFoundError(key)
+            response.raise_for_status()
+            return io.BytesIO(response.content)
+        cloudinary.uploader.destroy(public_id,
+            resource_type='raw',type='authenticated',invalidate=True,timeout=20)
+        return
+    if provider not in ('local','s3'):
+        raise RuntimeError('STORAGE_PROVIDER must be local, cloudinary or s3')
+    if provider=='s3':
+        if not env('S3_BUCKET'): raise RuntimeError('S3_BUCKET is required for legacy S3 storage')
         client=_s3()
         args=dict(Bucket=env('S3_BUCKET'),Key=key)
         try:
             if mode=='get': return client.get_object(**args)['Body']
             if mode=='put': return client.put_object(**args,Body=body)
             return client.delete_object(**args)
-        except ClientError as exc:
+        except Exception as exc:
+            from botocore.exceptions import ClientError
+            if not isinstance(exc,ClientError): raise
             if mode=='get' and exc.response.get('Error',{}).get('Code') in ('NoSuchKey','404','NotFound'):
                 raise FileNotFoundError(key) from None
             raise
@@ -42,22 +71,36 @@ def upload(file:UploadFile,a=Auth):
     require(0<len(body)<=limit,'Invalid file size')
     mime=next((v for k,v in [(b'%PDF-','application/pdf'),(b'\xff\xd8\xff','image/jpeg'),(b'\x89PNG\r\n\x1a\n','image/png')] if body.startswith(k)),None)
     require(mime and mime==file.content_type,'Only JPEG, PNG and PDF are supported')
-    d=add(a.s,Document(business=a.bid,actor=a.uid,name=Path(file.filename or 'document').name[:240],path=token(),mime=mime))
-    storage(d.path,'put',body)
+    name=Path(file.filename or 'document').name[:240]
+    require(not any(ord(c)<32 for c in name),'Invalid filename')
+    path=token()
+    provider=env('STORAGE_PROVIDER','local')
+    d=add(a.s,Document(business=a.bid,actor=a.uid,name=name,path=path,mime=mime,
+        provider=provider,size=len(body)))
+    try:
+        result=storage(path,'put',body,provider=provider)
+        if isinstance(result,dict):
+            d.asset_id=result.get('asset_id')
+            d.public_id=result.get('public_id')
+            d.resource_type=result.get('resource_type')
+            d.delivery_type=result.get('type')
+    except Exception:
+        a.s.delete(d)
+        raise HTTPException(503,'File storage is unavailable') from None
     return dict(id=d.id)
 
 def bind(a,files,obj,version=1):
     if not files: return
     for id in files:
         d=a.own(Document,id,True)
-        require(d.actor==a.uid and not d.entity,'Upload unavailable')
+        require(d.actor==a.uid and not d.entity and not d.deleted,'Upload unavailable')
         d.entity=obj.__tablename__
         d.ref=obj.id
         d.version=version
     a.s.flush()
 
 def docs(s,obj,version=None):
-    q=rows(s,Document,Document.entity==obj.__tablename__,Document.ref==obj.id)
+    q=rows(s,Document,Document.entity==obj.__tablename__,Document.ref==obj.id,Document.deleted==False)
     if version: q=q.filter(Document.version==version)
     return [view(d) for d in q]
 
@@ -65,7 +108,7 @@ def docs_map(s,model,refs,version=None):
     ids=list({i for i in refs if i})
     out={i:[] for i in ids}
     if not ids: return out
-    q=rows(s,Document,Document.entity==model.__tablename__,Document.ref.in_(ids))
+    q=rows(s,Document,Document.entity==model.__tablename__,Document.ref.in_(ids),Document.deleted==False)
     if version: q=q.filter(Document.version==version)
     for d in q: out.setdefault(d.ref,[]).append(view(d))
     return out
@@ -96,7 +139,7 @@ def reservation_access(a,r):
 @api.get('/evidence/{id}')
 def download(id:int,a=Auth):
     d=get(a.s,Document,id)
-    require(d.entity)
+    require(d.entity and not d.deleted)
     if d.entity==Business.__tablename__:
         if not a.user.admin:
             a.need('manage',verified=False)
@@ -117,7 +160,7 @@ def download(id:int,a=Auth):
     else:
         a.need()
         require(a.bid==d.business)
-    try: stream=storage(d.path,'get')
+    try: stream=storage(d.path,'get',provider=d.provider)
     except FileNotFoundError: raise HTTPException(404,'Attachment file unavailable')
     def chunks():
         try:

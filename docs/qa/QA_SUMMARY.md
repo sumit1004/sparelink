@@ -10,8 +10,8 @@
 
 An autonomous end-to-end QA, security, UI/UX, API, and background-worker audit was executed across `C:\Users\sumit\Desktop\sparelink` using real headless Chromium browser automation (`playwright-core`), isolated MySQL/Redis/Celery orchestration (`backend/audit_stack.py`), unit tests, and live stack verification.
 
-- **Discovered & Tested Frontend Routes:** `62` distinct route patterns / portals covered across public (`12`), auth/identity (`6`), workspace/onboarding (`8`), factory (`15`), supplier/dealer (`10`), and admin (`11`) views (`440` responsive layout checks in `browser-audit.mjs` across `360px`–`1920px`).
-- **Discovered & Verified API Surface:** `70` OpenAPI route paths (`80` HTTP operations verified via `/api/openapi.json` and exercised across `audit_flow.py`, `audit_more.py`, `audit_identity.py`, and browser E2E suites).
+- **Discovered & Tested Frontend Routes:** `66` unique route patterns covered across public/fallback (`16`), auth/identity (`6`), workspace/onboarding (`8`), factory (`15`), supplier/dealer (`10`), and admin (`11`) views (`440` responsive layout checks across `88` route views in `browser-audit.mjs` plus `11`-width visual/accessibility verification across `320px`–`1920px` in `qa-responsive-visual.mjs`).
+- **Discovered & Verified API Surface:** `71` OpenAPI route paths (`81` HTTP operations verified via `app.openapi()` and mapped individually in [`docs/qa/API_COVERAGE_MATRIX.md`](file:///c:/Users/sumit/Desktop/sparelink/docs/qa/API_COVERAGE_MATRIX.md)).
 - **Discovered & Fixed Product Defects:** `8` confirmed bugs (`1` Critical, `3` High, `3` Medium, `1` Low) — all fixed, verified by automated regression suites, and retested clean after final edits.
 - **Remaining Open Product Defects:** `0` confirmed in-scope defects remaining.
 
@@ -21,15 +21,15 @@ An autonomous end-to-end QA, security, UI/UX, API, and background-worker audit w
 
 | Metric | Count / Result |
 |---|---|
-| Total API Paths / Operations | `70` paths / `80` operations |
-| Total Route Groups Covered in Browser | `62` routes across Guest, Unverified, Factory, Supplier, Both, Dealer, Admin |
-| Browser Regression Suites Passed (Final Sweep) | `8 / 8` Playwright E2E scripts (`task-915`, `6m2s`, exit `0`) |
-| Backend Automated Suites Passed | `4 / 4` (`audit_stack.py --background-check`, `audit_more.py`, `audit_identity.py`, `test_delivery.py`) |
-| Viewport Checks (`browser-audit.mjs`) | `88` views, `440` checks, `0` failures |
-| Live `--native` Viewport Checks | `20` views, `100` checks, `0` failures |
-| Bugs Found by Severity | Critical: `1`, High: `3`, Medium: `3`, Low: `1` (`8` total) |
-| Bugs Fixed & Verified | `8 / 8` |
-| TypeScript (`tsc --noEmit`) & Vite `build` | Passed (`0` errors, `14.01s`) |
+| Total API Paths / Operations | `71` paths / `81` operations (incl. `GET /api/v1/health`) |
+| Total Route Groups Covered in Browser | `66` unique route patterns across Guest, Unverified, Factory, Supplier, Both, Dealer, Admin |
+| Browser Regression Suites Passed (Final Post-Redesign Sweep) | `9 / 9` Playwright E2E scripts (all passed cleanly; `0` failures) |
+| Backend Automated Suites Passed | `test_delivery.py` (`5/5`), `audit_stack.py --background-check` (`392`–`400` API assertions), `audit_more.py`, `audit_identity.py` |
+| Viewport Checks (`browser-audit.mjs`) | `88` views, `440` checks, `0` failures (`qa-responsive-visual.mjs` passed `11` widths `320px`–`1920px`) |
+| Live `--native` Viewport Checks | `38` views, `190` checks, `0` failures |
+| Bugs Found by Severity | Critical: `1`, High: `3`, Medium: `3`, Low: `1` (`8` core + `6` visual polish defects fixed) |
+| Bugs Fixed & Verified | `8 / 8` QA + `6 / 6` UI review |
+| TypeScript (`tsc --noEmit`) & Vite `build` | Passed (`0` TS errors, `14.42s`, `0` prod `npm audit` vulnerabilities) |
 
 ---
 

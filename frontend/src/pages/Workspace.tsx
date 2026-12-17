@@ -1,32 +1,104 @@
 import { useState, lazy, Suspense } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
+import { Lock, Check } from 'lucide-react'
 import { useData, fields, Form, PageState, Table, act, Show, opts, display, Facts, Files, useMe, call, signedIn, Empty, csv, label, parseField, FieldList, upload, cache, toast } from '../ui'
+
 const TrendsChart = lazy(() => import('../components/TrendsChart'))
-export function Metrics({ items }: any) {
-    return <div className="metrics">{Object.entries(items).map(([k, v]) => <article className="panel" key={k}><small>{label(k)}</small><strong>{display(v)}</strong></article>)}</div>
+
+function metricTone(k: string, v: any) {
+    const n = Number(v)
+    if (!Number.isFinite(n) || n <= 0) return ''
+    if (['critical', 'pending_reservations'].includes(k)) return 'urgent'
+    if (['eligible_offers', 'fulfilled_value', 'accepted_reservations'].includes(k)) return 'ok'
+    return 'active'
 }
+
+export function Metrics({ items }: any) {
+    return (
+        <div className="metrics">
+            {Object.entries(items).map(([k, v]) => (
+                <article className={`metric-card ${metricTone(k, v)}`} key={k}>
+                    <small>{label(k)}</small>
+                    <strong>{display(v)}</strong>
+                </article>
+            ))}
+        </div>
+    )
+}
+
+function ProportionBars({ data }: { data: Record<string, any> }) {
+    const entries = Object.entries(data || {})
+    if (!entries.length) return null
+    const max = Math.max(1, ...entries.map(([, v]) => Number(v) || 0))
+    return (
+        <div className="bar-rows">
+            {entries.map(([k, v]) => (
+                <div className="bar-row" key={k}>
+                    <span>{label(k)}</span>
+                    <div className="bar-track" aria-hidden="true">
+                        <div className="bar-fill" style={{ width: `${Math.round(((Number(v) || 0) / max) * 100)}%` }} />
+                    </div>
+                    <strong className="num" style={{ textAlign: 'right' }}>{display(v)}</strong>
+                </div>
+            ))}
+        </div>
+    )
+}
+
 export function Dashboard({ side, reports }: any) {
     const me = useMe(), [filters, set] = useState('')
     const supplier = side === 'supplier'
     const q = useData('/reports?side=' + (supplier ? 'supplier' : 'buyer') + '&overview=' + !reports + '&' + filters)
     const locations = useData('/locations'), cats = useData('/categories'), notes = useData('/notifications')
     const d = q.data
-    return <><div className="actions">{!supplier && me.permissions.some((x: string) => ['maintain', 'buy'].includes(x)) && <Link className="btn" to="/app/factory/breakdowns/new">+ Report breakdown</Link>}
-        <Link to="/app/notifications">{notes.data?.filter((x: any) => !x.read).length || 0} unread notifications</Link></div>
+    const unreadCount = notes.data?.filter((x: any) => !x.read).length || 0
+    return <>
+        <div className="panel" style={{ paddingBlock: 12 }}>
+            <div className="bar">
+                <div className="actions">
+                    {!supplier && me.permissions.some((x: string) => ['maintain', 'buy'].includes(x)) && <Link className="btn" to="/app/factory/breakdowns/new">+ Report breakdown</Link>}
+                    {supplier && <Link className="btn" to="/app/supplier/requests">Review incoming requests</Link>}
+                    <Link className="secondary num" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minHeight: 36, padding: '0 12px', borderRadius: 6 }} to="/app/notifications">{unreadCount} unread notifications</Link>
+                </div>
+                {reports && d && <button type="button" onClick={() => csv([{ ...d.metrics, ...d.performance, ...d.pools }])}>Export performance</button>}
+            </div>
+        </div>
         {reports && <div className="panel"><Form schema={fields('start?:date end?:date location? category?', { location: opts(locations.data), category: opts(cats.data) })} onDone={(b: any) => set(new URLSearchParams(b).toString())} submit="Apply filters" /></div>}
-        <PageState q={q} />{d && <><Metrics items={d.metrics} />
-            <div className="split"><section className="panel"><h2>{supplier ? 'Enquiries' : 'Breakdowns'} by month</h2>{d.trends.length ? <Suspense fallback={<div className="skeleton">Loading chart…</div>}><TrendsChart trends={d.trends} /></Suspense> : <Empty text="No recorded activity for this period." />}</section>
-                <section className="panel"><h2>Rescue Ladder</h2>{Object.keys(d.pools).length ? <Facts row={d.pools} /> : <Empty text="No sourcing targets yet." />}<h3>Urgency</h3><Facts row={d.urgency} /></section></div>
-            <section className="panel"><h2>Performance</h2><p>Times in minutes. Rates in percent. A dash indicates insufficient data.</p><Facts row={d.performance} />{reports && <button onClick={() => csv([{ ...d.metrics, ...d.performance, ...d.pools }])}>Export performance</button>}</section>
-            <section className="panel"><h2>Upcoming deadlines</h2><Table rows={d.deadlines} cols={supplier ? 'request deadline' : 'id title deadline'} /></section>
-            {reports && <><h2>Supply performance</h2><Table rows={d.vendors} exportable cols="name requests responses fulfilled" />{!supplier && <><h2>Unsuccessful sourcing</h2><Table rows={d.failures} cols="request reason" exportable /></>}</>}
-            <h2>Recent activity</h2><Timeline rows={d.activity} /></>}</>
+        <PageState q={q} />
+        {d && <>
+            <Metrics items={d.metrics} />
+            <div className="split">
+                <section className="panel">
+                    <div className="panel-head"><h2>{supplier ? 'Enquiries' : 'Breakdowns'} by month</h2><span className="meta">Monthly volume</span></div>
+                    {d.trends.length ? <Suspense fallback={<div className="skeleton">Loading chart…</div>}><TrendsChart trends={d.trends} /></Suspense> : <Empty text="No recorded activity for this period." />}
+                </section>
+                <section className="panel">
+                    <div className="panel-head"><h2>Rescue Ladder</h2><span className="meta">Pool distribution</span></div>
+                    {Object.keys(d.pools).length ? <ProportionBars data={d.pools} /> : <Empty text="No sourcing targets yet." />}
+                    <h3>Urgency</h3>
+                    {Object.keys(d.urgency).length ? <ProportionBars data={d.urgency} /> : <p className="meta">No active urgency breakdown</p>}
+                </section>
+            </div>
+            <section className="panel">
+                <div className="panel-head"><h2>Performance</h2><span className="meta">Times in minutes · rates in percent</span></div>
+                <Facts row={d.performance} />
+            </section>
+            <section className="panel">
+                <div className="panel-head"><h2>Upcoming deadlines</h2><span className="num meta">{d.deadlines.length} open</span></div>
+                <Table rows={d.deadlines} cols={supplier ? 'request deadline' : 'id title deadline'} />
+            </section>
+            {reports && <div className="panel"><h2>Supply performance</h2><Table rows={d.vendors} exportable cols="name requests responses fulfilled" />{!supplier && <><h2>Unsuccessful sourcing</h2><Table rows={d.failures} cols="request reason" exportable /></>}</div>}
+            <section className="panel"><h2>Recent activity</h2><Timeline rows={d.activity} /></section>
+        </>}
+    </>
 }
+
 export function Timeline({ rows = [] }: any) {
     const me = useMe()
     return <div className="timeline">{!rows.length && <Empty />}{rows.map((x: any) => <article key={x.id}><small>{display(x.created, me.user.preferences.timezone)} · {x.actor ? 'User #' + x.actor : 'System'}</small><strong>{x.action}</strong>{x.info && <span>{display(x.info)}</span>}</article>)}</div>
 }
+
 function Addresses() {
     const q = useData('/locations'), me = useMe()
     const [points, set] = useState<any[]>([])
@@ -35,9 +107,10 @@ function Addresses() {
             {points.map((p, i) => <p key={i}>{p.name} · {p.lat}, {p.lon}</p>)}
             <Form schema={fields('name address lat?:number lon?:number visible?:check', {}, { visible: 'Share this address and coordinates with authorized network participants' })} initial={item} path={'/locations?id=' + (item.id || 0)} onDone={close} /></>
     }
-    return <><PageState q={q} /><Table rows={q.data} cols="id name address lat lon visible" actions={(r: any) => <><Show title="Edit">{(close: any) => form(r, close)}</Show><button onClick={() => act('/locations/' + r.id + '/archive', {}, 'Archive this location?')}>Archive</button></>} />
+    return <><PageState q={q} /><Table rows={q.data} cols="id name address lat lon visible" actions={(r: any) => <><Show title="Edit">{(close: any) => form(r, close)}</Show><button type="button" onClick={() => act('/locations/' + r.id + '/archive', {}, 'Archive this location?')}>Archive</button></>} />
         <Show title="Add location">{(close: any) => form({}, close)}</Show></>
 }
+
 function OnboardingWizard({ b, categories, locations }: any) {
     const steps = [
         { title: 'Identity', schema: fields('name country city') },
@@ -120,14 +193,18 @@ function OnboardingWizard({ b, categories, locations }: any) {
     const saveStep = handleSubmit(values => persistStep(values, true))
     const saveCurrentOnly = handleSubmit(values => persistStep(values, false))
     const currentValues = watch()
-    return <><div className="stepsBar" role="tablist" aria-label="Onboarding steps">{steps.map((x, i) => {
-        const locked = i > maxUnlocked
-        return <button type="button" key={x.title} role="tab" aria-selected={i === step} aria-current={i === step ? 'step' : undefined} data-locked={locked ? 'true' : undefined} title={locked ? 'Complete and save Step ' + (maxUnlocked + 1) + ' (' + steps[maxUnlocked].title + ') first' : undefined} className={i === step ? 'active' : locked ? 'locked' : 'done'} onClick={() => {
-            if (i === step) return
-            if (locked) { setNotice(''); setError('Complete and save Step ' + (maxUnlocked + 1) + ' (' + steps[maxUnlocked].title + ') before opening Step ' + (i + 1) + ' (' + x.title + ').'); return }
-            setError(''); setNotice(''); setStep(i)
-        }}>{i + 1}. {x.title}</button>
-    })}</div>
+    const pct = Math.min(100, Math.round((Math.max(completed, step) / 8) * 100))
+    return <>
+        <div className="bar"><small className="meta num">{Math.min(8, completed)} of 8 onboarding steps saved</small><small className="mono">{pct}%</small></div>
+        <div className="progress-bar" aria-hidden="true"><div className="progress-fill" style={{ width: pct + '%' }} /></div>
+        <div className="stepsBar" role="tablist" aria-label="Onboarding steps">{steps.map((x, i) => {
+            const locked = i > maxUnlocked
+            return <button type="button" key={x.title} role="tab" aria-selected={i === step} aria-current={i === step ? 'step' : undefined} data-locked={locked ? 'true' : undefined} title={locked ? 'Complete and save Step ' + (maxUnlocked + 1) + ' (' + steps[maxUnlocked].title + ') first' : undefined} className={i === step ? 'active' : locked ? 'locked' : 'done'} onClick={() => {
+                if (i === step) return
+                if (locked) { setNotice(''); setError('Complete and save Step ' + (maxUnlocked + 1) + ' (' + steps[maxUnlocked].title + ') before opening Step ' + (i + 1) + ' (' + x.title + ').'); return }
+                setError(''); setNotice(''); setStep(i)
+            }}>{i + 1}. {x.title} {locked ? <Lock size={12} aria-hidden="true" /> : i < completed && i !== step ? <Check size={12} aria-hidden="true" /> : null}</button>
+        })}</div>
         {b.state === 'submitted' && <p>Verification status: <strong>Submitted</strong> · Awaiting administrator review. You may still review or update details and resubmit below.</p>}
         {(b.state === 'rejected' || b.state === 'documents requested') && <p role="alert">Administrator review status: {b.state}. Check notifications for feedback, update your details, and resubmit.</p>}
         <div hidden={step !== 2}><h3>Business locations ({locations.length})</h3><p>Add at least one site before continuing to Participation or submitting for verification.</p><Addresses /></div>
@@ -142,41 +219,61 @@ function OnboardingWizard({ b, categories, locations }: any) {
             <div className="actions">{step > 0 && <button disabled={isSubmitting} type="button" onClick={() => { setError(''); setNotice(''); setStep(step - 1) }}>Back</button>}{step < 7 && <button disabled={isSubmitting} type="button" onClick={saveCurrentOnly}>Save</button>}<button className="btn" disabled={isSubmitting}>{isSubmitting ? 'Saving…' : step < 7 ? 'Save & Continue' : b.state === 'submitted' ? 'Save & Resubmit' : Boolean(currentValues.submit) ? 'Submit for verification' : 'Save progress'}</button></div>
         </form></>
 }
+
 export function OnboardingPage() {
     const me = useMe(), q = useData('/businesses/current'), cats = useData('/categories'), locs = useData('/locations')
     if (q.isLoading || cats.isLoading || locs.isLoading) return <PageState q={{ isLoading: true }} />
     if (q.error || cats.error || locs.error) return <PageState q={q.error ? q : cats.error ? cats : locs} />
     const b = q.data
-    return <div className="panel"><h2>{b.name} · <span className={'badge ' + b.state}>{b.state}</span></h2>
-        <div className="actions"><Link to="/app/notifications">View verification updates</Link>{b.state === 'verified' && <Link to="/app/settings">Manage workspace settings</Link>}</div>
+    return <div className="panel">
+        <div className="panel-head">
+            <div><h2>{b.name}</h2><small>Business verification workflow</small></div>
+            <div className="actions"><span className={'badge ' + b.state}>{b.state}</span><Link to="/app/notifications">View verification updates</Link>{b.state === 'verified' && <Link to="/app/settings">Manage workspace settings</Link>}</div>
+        </div>
         {b.state === 'verified' && <p>Your business is verified. You can review your onboarding profile below or manage account and security preferences in <Link to="/app/settings">Settings</Link>.</p>}
-        {me.permissions.includes('manage') ? <><h3>Business onboarding</h3><OnboardingWizard key={b.id} b={b} categories={cats.data} locations={locs.data} /></> : <p>Only a business administrator with management permission can complete or edit business onboarding.</p>}</div>
+        {me.permissions.includes('manage') ? <OnboardingWizard key={b.id} b={b} categories={cats.data} locations={locs.data} /> : <p>Only a business administrator with management permission can complete or edit business onboarding.</p>}</div>
 }
+
 export function SettingsPage() {
     const me = useMe(), q = useData('/businesses/current'), cats = useData('/categories'), locs = useData('/locations')
     if (q.isLoading || cats.isLoading || locs.isLoading) return <PageState q={{ isLoading: true }} />
     if (q.error || cats.error || locs.error) return <PageState q={q.error ? q : cats.error ? cats : locs} />
     const b = q.data
     const currentMembership = me.memberships.find((m: any) => m.id === me.workspace)
-    return <><div className="panel"><h2>Account profile</h2>
-        <Facts row={{ name: me.user.name, email: me.user.email, phone: me.user.phone, roles: currentMembership?.roles || [] }} /></div>
-        <div className="panel"><h2>Notifications & security</h2><p>Email {me.mail ? 'configured' : 'unavailable'} · Push {me.push ? 'configured' : 'unavailable'}</p>
-            <Form idPrefix="pref-" schema={fields('timezone email?:check push?:check')} initial={{ timezone: b.profile?.timezone || 'UTC', ...me.user.preferences }} path="/users/preferences" />
-            <div className="actions"><Link to="/forgot">Reset password</Link><button onClick={async () => { if (await act('/users/revoke', {}, 'Sign out on all devices?')) { signedIn(null); location.assign('/login') } }}>Revoke all sessions</button></div></div>
-        <div className="panel"><h2>Organization profile · <span className={'badge ' + b.state}>{b.state}</span></h2>
+    return <>
+        <div className="split">
+            <div className="panel">
+                <div className="panel-head"><h2>Account profile</h2><span className="meta">Signed-in identity</span></div>
+                <Facts row={{ name: me.user.name, email: me.user.email, phone: me.user.phone, roles: currentMembership?.roles || [] }} />
+            </div>
+            <div className="panel">
+                <div className="panel-head"><h2>Notifications &amp; security</h2><span className="meta">Email {me.mail ? 'configured' : 'unavailable'} · Push {me.push ? 'configured' : 'unavailable'}</span></div>
+                <Form idPrefix="pref-" schema={fields('timezone email?:check push?:check')} initial={{ timezone: b.profile?.timezone || 'UTC', ...me.user.preferences }} path="/users/preferences" />
+                <div className="actions"><Link to="/forgot">Reset password</Link><button type="button" onClick={async () => { if (await act('/users/revoke', {}, 'Sign out on all devices?')) { signedIn(null); location.assign('/login') } }}>Revoke all sessions</button></div>
+            </div>
+        </div>
+        <div className="panel">
+            <div className="panel-head"><h2>Organization profile</h2><span className={'badge ' + b.state}>{b.state}</span></div>
             {b.state === 'verified' ? (me.permissions.includes('manage') ? <OnboardingWizard key={b.id} b={b} categories={cats.data} locations={locs.data} /> : <Facts row={{ name: b.name, kind: b.kind, country: b.country, city: b.city, contact: b.profile?.contact, phone: b.profile?.phone, industry: b.profile?.industry, locations: locs.data.length }} />) : <>
                 <p>Complete and submit the onboarding wizard to unlock full organization settings.</p>
                 <Facts row={{ name: b.name, kind: b.kind, state: b.state, contact: b.profile?.contact, phone: b.profile?.phone, locations: locs.data.length, industry: b.profile?.industry, onboarding_steps_completed: (b.profile?.onboarding_completed || 0) + ' of 8' }} />
-                <div className="actions"><Link className="btn" to="/app/onboarding">Open Business Onboarding Wizard</Link><Link to="/app/notifications">View verification updates</Link></div></>}</div></>
+                <div className="actions"><Link className="btn" to="/app/onboarding">Open Business Onboarding Wizard</Link><Link to="/app/notifications">View verification updates</Link></div></>}
+        </div>
+    </>
 }
+
 export function Team() {
     const q = useData('/memberships'), d = q.data
     if (!d) return <PageState q={q} />
     const roles = { roles: d.roles }
-    return <><Show title="Invite member">{(close: any) => <Form path="/invitations" schema={fields('email:email roles:multi', roles)} onDone={close} />}</Show>
-        <Table rows={d.members} cols="name email roles state" actions={(r: any) => <Show title="Manage">{(close: any) => <Form schema={fields('roles:multi state:active|suspended|removed', roles)} initial={r} path={'/memberships/' + r.id} onDone={close} />}</Show>} />
-        <h2>Pending invitations</h2><Table rows={d.invitations} cols="email roles expires" actions={(r: any) => ['resend', 'revoke'].map(x => <button key={x} onClick={() => act('/invitations/' + r.id + '/' + x)}>{x}</button>)} /><Timeline rows={d.activity} /></>
+    return <>
+        <div className="panel"><div className="panel-head"><h2>Workspace members</h2><Show title="Invite member">{(close: any) => <Form path="/invitations" schema={fields('email:email roles:multi', roles)} onDone={close} />}</Show></div>
+            <Table rows={d.members} cols="name email roles state" actions={(r: any) => <Show title="Manage">{(close: any) => <Form schema={fields('roles:multi state:active|suspended|removed', roles)} initial={r} path={'/memberships/' + r.id} onDone={close} />}</Show>} /></div>
+        <div className="panel"><h2>Pending invitations</h2><Table rows={d.invitations} cols="email roles expires" actions={(r: any) => ['resend', 'revoke'].map(x => <button type="button" key={x} onClick={() => act('/invitations/' + r.id + '/' + x)}>{x}</button>)} /></div>
+        <div className="panel"><h2>Membership activity</h2><Timeline rows={d.activity} /></div>
+    </>
 }
+
 export function Notifications() {
     const q = useData('/notifications'), me = useMe()
     function link(r: any) {
@@ -189,9 +286,10 @@ export function Notifications() {
         if (r.request) return '/app/factory/breakdowns/' + r.request
         return r.entity === 'support_cases' ? '/app/support' : '/app/team'
     }
-    return <><PageState q={q} /><button onClick={() => act('/notifications/0/read')}>Mark all read</button>
-        <Table rows={q.data} cols="action info created read" actions={(r: any) => <><Link to={link(r)} onClick={() => act('/notifications/' + r.id + '/read')}>Open</Link>{!r.read && <button onClick={() => act('/notifications/' + r.id + '/read')}>Mark read</button>}</>} /></>
+    return <div className="panel"><div className="panel-head"><h2>Notification feed</h2><button type="button" onClick={() => act('/notifications/0/read')}>Mark all read</button></div><PageState q={q} />
+        <Table rows={q.data} cols="action info created read" actions={(r: any) => <><Link to={link(r)} onClick={() => act('/notifications/' + r.id + '/read')}>Open</Link>{!r.read && <button type="button" onClick={() => act('/notifications/' + r.id + '/read')}>Mark read</button>}</>} /></div>
 }
+
 export function Messages({ request, target }: any) {
     const me = useMe(), [params] = useSearchParams()
     const b = me.memberships.find((x: any) => x.id === me.workspace)
@@ -199,17 +297,51 @@ export function Messages({ request, target }: any) {
     const [id, set] = useState(target || Number(params.get('target')))
     const q = useData('/conversations', verified), m = useData('/messages/' + id, verified && id > 0)
     if (!verified) {
-        return <div className="panel"><h2>Sourcing & Business Messages</h2>
+        return <div className="panel"><h2>Sourcing &amp; Business Messages</h2>
             <Empty text="Messaging unlocks after administrator verification." />
             <p>Once your business ({b?.name}) is verified, conversations with approved suppliers, local dealers, peers, and buyers will appear here per sourcing request.</p>
             <Link className="btn" to="/app/onboarding">Continue business onboarding</Link></div>
     }
     const list = q.data?.filter((x: any) => !request || x.request === request) || []
     const active = list.find((x: any) => x.id === id)
-    return <div className="panel"><h2>Conversations</h2><PageState q={q} />{!target && (q.data && !list.length ? <Empty text="No sourcing conversations yet." /> : <Table rows={list} cols="request title name pool request_state unread" actions={(r: any) => <button className={r.id === id ? 'btn' : ''} onClick={() => set(r.id)}>{r.id === id ? 'Open' : 'View'}</button>} />)}
-        {id > 0 && <><div className="bar"><h3>{active ? `${active.name} · Request #${active.request}${active.title ? ' (' + active.title + ')' : ''}` : 'Conversation #' + id}</h3><div className="actions"><button onClick={() => act('/messages/' + id + '/read')}>Mark read</button></div></div><PageState q={m} />{m.data && <>{!m.data.length && <Empty text="No messages in this conversation yet. Send the first message below." />}{m.data.map((x: any) => <article key={x.id}><strong>{x.sender}</strong> · {display(x.created, me.user.preferences.timezone)}<p>{x.body}</p><Files files={x.files} /></article>)}<Form key={id + '-' + m.data.length} path={'/messages/' + id} schema={fields('body:area files?:file')} submit="Send message" /></>}</>}</div>
+    const threadView = id > 0 ? (
+        <div className="msg-thread">
+            <div className="panel-head">
+                <div><h3>{active ? `${active.name} · Request #${active.request}` : 'Conversation #' + id}</h3>{active?.title && <small>{active.title} · {active.pool}</small>}</div>
+                <button type="button" onClick={() => act('/messages/' + id + '/read')}>Mark read</button>
+            </div>
+            <PageState q={m} />
+            {m.data && <>
+                {!m.data.length && <Empty text="No messages in this conversation yet. Send the first message below." />}
+                <div className="msg-list">{m.data.map((x: any) => (
+                    <article key={x.id} className={`msg-bubble ${x.actor === me.user.id ? 'mine' : ''}`}>
+                        <div className="bar"><strong style={{ fontSize: '.88rem' }}>{x.sender}</strong><small>{display(x.created, me.user.preferences.timezone)}</small></div>
+                        <p style={{ margin: '6px 0' }}>{x.body}</p>
+                        <Files files={x.files} />
+                    </article>
+                ))}</div>
+                <Form key={id + '-' + m.data.length} path={'/messages/' + id} schema={fields('body:area files?:file')} submit="Send message" />
+            </>}
+        </div>
+    ) : <Empty text="Select a conversation from the list to view history or send a message." />
+
+    if (target) return <div className="panel">{threadView}</div>
+    return (
+        <div className="msg-layout">
+            <section className="panel">
+                <div className="panel-head"><h2>Conversations</h2><span className="num meta">{list.length} active</span></div>
+                <PageState q={q} />
+                {q.data && !list.length ? <Empty text="No sourcing conversations yet." /> : <Table rows={list} cols="request title name pool request_state unread" actions={(r: any) => <button type="button" className={r.id === id ? 'btn' : ''} onClick={() => set(r.id)}>{r.id === id ? 'Open' : 'View'}</button>} />}
+            </section>
+            <section className="panel">{threadView}</section>
+        </div>
+    )
 }
+
 export function Support() {
     const q = useData('/support')
-    return <><div className="panel"><Form path="/support" schema={fields('category request?:number message:area')} submit="Open case" /></div><PageState q={q} /><Table rows={q.data} cols="id category request message state resolution" /></>
+    return <>
+        <div className="panel"><div className="panel-head"><h2>Open support case</h2><span className="meta">Platform assistance</span></div><Form path="/support" schema={fields('category request?:number message:area')} submit="Open case" /></div>
+        <div className="panel"><div className="panel-head"><h2>Submitted cases</h2></div><PageState q={q} /><Table rows={q.data} cols="id category request message state resolution" /></div>
+    </>
 }

@@ -6,44 +6,54 @@ const base=process.argv.includes('--native')?'http://localhost:5173':'http://127
 const roles=JSON.parse(readFileSync('../backend/.audit-routes','utf8'))
 const browser=await chromium.launch({channel:'chrome',headless:true})
 const issues=[]
+const ALL_WIDTHS=[320,360,375,390,414,768,820,1024,1280,1440,1920]
 
-async function inspectChartsAndUsability(p,route,width,height){
- await p.setViewportSize({width,height})
- await p.goto(route,{waitUntil:'networkidle'})
- await p.locator('h1').first().waitFor()
- await p.waitForTimeout(200)
- const metrics=await p.evaluate(()=>{
-  const overflow=document.documentElement.scrollWidth-window.innerWidth
-  const svgs=[...document.querySelectorAll('svg.recharts-surface')].map(el=>{
-   const pr=el.closest('.panel')?.getBoundingClientRect()
-   const r=el.getBoundingClientRect()
-   const ticks=[...el.querySelectorAll('.recharts-cartesian-axis-tick-value')].map(t=>t.getBoundingClientRect())
-   const hiddenTicks=ticks.filter(t=>t.width===0||t.height===0||t.right>window.innerWidth+1||t.left<-1)
-   return {w:Math.round(r.width),h:Math.round(r.height),pw:Math.round(pr?.width||0),ticks:ticks.length,hiddenTicks:hiddenTicks.length}
+async function inspectChartsAndUsability(p,route,widths){
+ for(const width of widths){
+  const height=width<=480?844:width<=900?1024:900
+  await p.setViewportSize({width,height})
+  if(widths.indexOf(width)===0){
+   await p.goto(route,{waitUntil:'networkidle'})
+   await p.locator('h1').first().waitFor()
+  }
+  await p.waitForTimeout(160)
+  const metrics=await p.evaluate(()=>{
+   const overflow=document.documentElement.scrollWidth-window.innerWidth
+   const svgs=[...document.querySelectorAll('svg.recharts-surface')].map(el=>{
+    const r=el.getBoundingClientRect()
+    const ticks=[...el.querySelectorAll('.recharts-cartesian-axis-tick-value')].map(t=>t.getBoundingClientRect())
+    const hiddenTicks=ticks.filter(t=>t.width===0||t.height===0||t.right>window.innerWidth+1||t.left<-1)
+    return {w:Math.round(r.width),h:Math.round(r.height),ticks:ticks.length,hiddenTicks:hiddenTicks.length}
+   })
+   const unlabeledInputs=[...document.querySelectorAll('input:not([type=hidden]),select,textarea')].filter(el=>{
+    const id=el.id
+    const hasLab=id&&document.querySelector(`label[for="${id}"]`)
+    const parentLab=el.closest('label')
+    return !(hasLab||parentLab||el.getAttribute('aria-label')||el.getAttribute('aria-labelledby'))
+   }).length
+   const h1Count=document.querySelectorAll('h1').length
+   return {overflow,svgs,unlabeledInputs,h1Count}
   })
-  const btns=[...document.querySelectorAll('table button, table a')].slice(0,5).map(el=>{
-   const r=el.getBoundingClientRect()
-   return {text:el.textContent?.trim(),vis:r.width>0&&r.height>0}
-  })
-  return {overflow,svgs,btns}
- })
- if(metrics.overflow>1)issues.push(`${route}@${width}: overflow=${metrics.overflow}`)
- for(const s of metrics.svgs){
-  if(s.w<=0||s.h<=0)issues.push(`${route}@${width}: invisible chart SVG`)
-  if(s.hiddenTicks>0)issues.push(`${route}@${width}: clipped axis ticks=${s.hiddenTicks}/${s.ticks}`)
- }
- for(const b of metrics.btns)if(!b.vis)issues.push(`${route}@${width}: hidden table action ${b.text}`)
- // Test desktop -> mobile resize live
- if(width>=1366){
-  await p.setViewportSize({width:360,height:800})
-  await p.waitForTimeout(300)
-  const mobOv=await p.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth)
-  if(mobOv>1)issues.push(`${route} resize->360: overflow=${mobOv}`)
+  if(metrics.overflow>1)issues.push(`${route}@${width}: overflow=${metrics.overflow}`)
+  if(metrics.unlabeledInputs>0)issues.push(`${route}@${width}: unlabeled inputs=${metrics.unlabeledInputs}`)
+  if(metrics.h1Count!==1)issues.push(`${route}@${width}: h1 count=${metrics.h1Count}`)
+  for(const s of metrics.svgs){
+   if(s.w<=0||s.h<=0)issues.push(`${route}@${width}: invisible chart SVG`)
+   if(s.hiddenTicks>0)issues.push(`${route}@${width}: clipped axis ticks=${s.hiddenTicks}/${s.ticks}`)
+  }
  }
 }
 
 try{
- const ctx=await browser.newContext({baseURL:base,viewport:{width:390,height:844}})
+ // Check all 11 widths on Public home + Auth login
+ const pubCtx=await browser.newContext({baseURL:base,viewport:{width:320,height:844}})
+ const pub=await pubCtx.newPage()
+ await inspectChartsAndUsability(pub,'/',ALL_WIDTHS)
+ await inspectChartsAndUsability(pub,'/login',ALL_WIDTHS)
+ await pubCtx.close()
+
+ // Initial mobile load -> full 11-width sweep on Factory & Supplier portals
+ const ctx=await browser.newContext({baseURL:base,viewport:{width:320,height:844}})
  const fac=await ctx.newPage()
  await fac.goto('/login')
  await fac.locator('#f-email').fill(roles.factory.email)
@@ -51,10 +61,14 @@ try{
  await fac.getByRole('button',{name:'Sign in',exact:true}).click()
  await fac.waitForURL('**/app/**')
 
- // Initial mobile load on chart & interactive pages
- await inspectChartsAndUsability(fac,'/app/factory/overview',360,800)
- await inspectChartsAndUsability(fac,'/app/factory/reports',390,844)
- // Hover over Recharts bar on mobile to verify Tooltip is visible and not clipped off-screen
+ await inspectChartsAndUsability(fac,'/app/factory/overview',ALL_WIDTHS)
+ await inspectChartsAndUsability(fac,'/app/factory/reports',[320,390,768,1440])
+ await inspectChartsAndUsability(fac,'/app/factory/breakdowns',[320,390,768,1440])
+ await inspectChartsAndUsability(fac,'/app/messages',[320,390,768,1440])
+ await inspectChartsAndUsability(fac,'/app/settings',[320,390,768,1440])
+
+ // Hover bar tooltip check on 390px mobile
+ await fac.setViewportSize({width:390,height:844})
  await fac.goto('/app/factory/overview',{waitUntil:'networkidle'})
  const bar=fac.locator('path.recharts-rectangle').first()
  if(await bar.count()){
@@ -62,40 +76,42 @@ try{
   await fac.waitForTimeout(150)
   const tipBox=await fac.locator('.recharts-tooltip-wrapper').first().boundingBox()
   if(tipBox){
-   assert(tipBox.width>10&&tipBox.height>10,'Tooltip rendered with zero size')
-   assert(tipBox.x>=0&&tipBox.x+tipBox.width<=391,'Tooltip clipped outside 390px viewport: '+JSON.stringify(tipBox))
+   assert(tipBox.width>10&&tipBox.height>10,'Tooltip rendered empty')
+   assert(tipBox.x>=0&&tipBox.x+tipBox.width<=391,'Tooltip overflows 390px mobile viewport: '+JSON.stringify(tipBox))
   }
  }
- await fac.screenshot({path:'../docs/qa/screenshots/mobile-factory-overview.png',fullPage:true})
 
- // Desktop -> Mobile live resize + focus indicator check + modal open on mobile
- await inspectChartsAndUsability(fac,'/app/factory/overview',1440,900)
- await inspectChartsAndUsability(fac,'/app/factory/reports',1440,900)
- await inspectChartsAndUsability(fac,'/app/factory/breakdowns',390,844)
- // Verify focus-visible outline renders cleanly & table actions work inside .scroll
- await fac.setViewportSize({width:390,height:844})
+ // Mobile drawer scroll lock + Escape dismissal + Modal focus restore
+ await fac.getByRole('button',{name:'Menu',exact:true}).click()
+ assert.equal(await fac.evaluate(()=>document.body.style.overflow),'hidden','Body should lock scroll while drawer is open')
+ await fac.keyboard.press('Escape')
+ assert.equal(await fac.evaluate(()=>document.body.style.overflow),'','Body scroll should unlock after Escape closes drawer')
+
  await fac.goto('/app/factory/machines',{waitUntil:'networkidle'})
- await fac.getByRole('button',{name:'Register machine',exact:true}).focus()
- const outline=await fac.evaluate(()=>getComputedStyle(document.activeElement).outlineStyle)
- assert.notEqual(outline,'none','Focus outline missing on focused button')
- await fac.getByRole('button',{name:'Register machine',exact:true}).click()
+ const regBtn=fac.getByRole('button',{name:'Register machine',exact:true})
+ await regBtn.focus()
+ assert.notEqual(await fac.evaluate(()=>getComputedStyle(document.activeElement).outlineStyle),'none')
+ await regBtn.click()
  const dlgBox=await fac.locator('dialog[open]').last().boundingBox()
- assert(dlgBox&&dlgBox.width<=390,'Modal overflows 390px mobile viewport: '+JSON.stringify(dlgBox))
+ assert(dlgBox&&dlgBox.width<=390,'Modal overflows 390px: '+JSON.stringify(dlgBox))
  await fac.locator('dialog[open] button[aria-label=Close]').first().click()
+ await fac.locator('dialog[open]').waitFor({state:'hidden'})
+ assert.equal(await fac.evaluate(()=>document.activeElement?.textContent?.includes('Register machine')),true,'Dialog close did not restore focus to trigger button')
 
- const sctx=await browser.newContext({baseURL:base,viewport:{width:360,height:800}})
+ const sctx=await browser.newContext({baseURL:base,viewport:{width:320,height:844}})
  const sup=await sctx.newPage()
  await sup.goto('/login')
  await sup.locator('#f-email').fill(roles.supplier.email)
  await sup.locator('#f-password').fill('isolated-fixture-only')
  await sup.getByRole('button',{name:'Sign in',exact:true}).click()
  await sup.waitForURL('**/app/**')
- await inspectChartsAndUsability(sup,'/app/supplier/overview',360,800)
- await inspectChartsAndUsability(sup,'/app/supplier/performance',1440,900)
+ await inspectChartsAndUsability(sup,'/app/supplier/overview',ALL_WIDTHS)
+ await inspectChartsAndUsability(sup,'/app/supplier/performance',[320,390,768,1440])
  await sctx.close()
  await ctx.close()
- assert.deepEqual(issues,[],'Responsive visual clipping issues: '+JSON.stringify(issues))
- console.log('Responsive visual & clipping usability audit passed (360/390/1440 initial + resize, chart ticks, tooltip bounds, modal fit, focus visibility, table actions)')
+
+ assert.deepEqual(issues,[],'Responsive/WCAG audit failures: '+JSON.stringify(issues))
+ console.log('11-width responsive + visual + WCAG usability audit passed (320..1920px, unlabeled inputs=0, h1=1, tooltip fit, drawer scroll-lock & Escape, modal focus restore)')
 }finally{
  await browser.close()
 }

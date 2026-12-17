@@ -13,16 +13,19 @@ if __name__=='__main__' and _venv_py.exists() and Path(sys.prefix).resolve()!=_v
     try: raise SystemExit(subprocess.call([str(_venv_py),*(['-u'] if not sys.stdout.isatty() else []),'-m','app.native',*sys.argv[1:]]))
     except KeyboardInterrupt: raise SystemExit(130)
 
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from .core import ROOT, engine, env, bus, Session
 
 def preflight():
+    expected=ScriptDirectory.from_config(Config(str(ROOT/'alembic.ini'))).get_current_head()
     try:
         with Session() as s:
             revision=s.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            if revision!='001': raise RuntimeError()
+            if revision!=expected: raise RuntimeError()
     except Exception:
-        raise SystemExit('Check MySQL connectivity, application credentials and alembic current. Expected revision 001.') from None
+        raise SystemExit(f'Check MySQL connectivity, application credentials and alembic current. Expected revision {expected}.') from None
     try:
         bus.ping()
         version=bus.info('server')['redis_version']

@@ -8,6 +8,7 @@ const transitions:any={
  'collection arranged':['dispatched','handed over'],dispatched:['in transit','received'],
  'handed over':['received'],'in transit':['received'],received:['inspection pending'],'inspection pending':['accepted','rejected']}
 const recovery:any={pending:['installed','installation failed'],installed:['test passed','test failed'],'test passed':['restored','not restored']}
+
 export function Bookings({area,page}:any){
  const supplier=area==='supplier',me=useMe()
  const q=useData((page==='restoration'?'/restorations':page==='fulfillment'?'/fulfillments':'/reservations')+'?side='+(supplier?'supplier':'buyer'))
@@ -26,5 +27,5 @@ export function Bookings({area,page}:any){
   {r.state==='fulfilled'&&r.buyer===me.workspace&&has('maintain')&&recovery[r.restoration]?.map((x:string)=><ReasonAction key={x} title={label(x)} path={'/restorations/'+r.id+'/'+encodeURIComponent(x)} schema="reason files?:file"/>)}
   <Link to="/app/support">Report an issue</Link></div><h3>History</h3><Timeline rows={r.history}/></Show>
  }
- return <><PageState q={q}/><Table rows={q.data?.filter((r:any)=>page!=='fulfillment'||r.accepted)} cols="id request source part quantity expires state fulfillment restoration" actions={actions}/></>
+ return <div className="panel"><div className="panel-head"><h2>{label(page)} registry</h2><span className="num meta">{q.data?.length||0} records</span></div><PageState q={q}/><Table rows={q.data?.filter((r:any)=>page!=='fulfillment'||r.accepted)} cols="id request source part quantity expires state fulfillment restoration" actions={actions}/></div>
 }

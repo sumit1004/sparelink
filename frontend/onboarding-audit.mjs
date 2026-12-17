@@ -162,7 +162,7 @@ try{
  // 11. Submit for verification -> state becomes submitted, still cannot bypass to factory overview
  await p.getByRole('button',{name:'Submit for verification',exact:true}).click()
  await p.getByText(/Verification status:/).waitFor()
- await p.locator('h2 .badge.submitted').waitFor()
+ await p.locator('.panel-head .badge.submitted').waitFor()
  await p.goto('/app/factory/overview')
  await p.waitForURL('**/app/onboarding')
 

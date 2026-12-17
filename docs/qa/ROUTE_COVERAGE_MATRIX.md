@@ -2,8 +2,8 @@
 
 **Audit Date:** 2026-12-17  
 **Application Root:** `C:\Users\sumit\Desktop\sparelink`  
-**Verified API Surface:** `70` OpenAPI paths (`80` HTTP operations from `GET /api/openapi.json`)  
-**Verified Browser Surface:** All public, authentication, onboarding, factory, supplier, shared workspace, and administrative routes rendered and exercised in headless Chromium via Playwright, plus `440` responsive layout checks across `360px`, `768px`, `1024px`, `1440px`, and `1920px` viewports.
+**Verified API Surface:** `71` OpenAPI paths (`81` HTTP operations from `app.openapi()`; mapped individually in `API_COVERAGE_MATRIX.md`)  
+**Verified Browser Surface:** `66` unique frontend route patterns (`16` Public/Error, `6` Auth, `8` Workspace, `15` Factory, `10` Supplier/Dealer, `11` Admin) exercised in headless Chromium via Playwright (`88` authenticated route views × `5` widths = `440` checks in `browser-audit.mjs`, plus `11` viewports `320px`–`1920px` in `qa-responsive-visual.mjs`).
 
 ---
 
@@ -13,16 +13,17 @@
 |---|---|---|---|---|---|---|
 | 1 | `/` | Public / Guest | Marketing landing page, Rescue Ladder overview, CTAs to Register/Login | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs`, `screenshots/public-home.png`, `screenshots/mobile-home.png` |
 | 2 | `/how-it-works` | Public / Guest | Rescue Ladder workflow walkthrough | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs` |
-| 3 | `/for-buyers` | Public / Guest | Factory buyer value proposition and escalation summary | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs` |
-| 4 | `/for-suppliers` | Public / Guest | Supplier, dealer, and repair partner workflow overview | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs` |
-| 5 | `/pricing` | Public / Guest | Dynamic published pricing content | `GET /api/v1/public-content` | Passed | `qa-public-auth.mjs`, `qa-full-e2e.mjs` (Admin creates pricing -> visible on `/pricing`) |
-| 6 | `/faq` | Public / Guest | Dynamic published FAQ content | `GET /api/v1/public-content` | Passed | `qa-public-auth.mjs` |
-| 7 | `/about` | Public / Guest | Platform background and scope | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs` |
-| 8 | `/contact` | Public / Guest | Public inquiry form (validation + persistent submission) | `POST /api/v1/contact` | Passed | `qa-public-auth.mjs` |
-| 9 | `/security` | Public / Guest | Security and data-isolation disclosures | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs` |
-| 10 | `/terms` | Public / Guest | Terms of service page | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs` |
-| 11 | `/privacy` | Public / Guest | Privacy policy page | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs` |
-| 12 | `/unknown-fallback` | Public / Guest | Graceful fallback page (`*`) with link back home | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs` |
+| 3 | `/for-factories` | Public / Guest | Factory maintenance & procurement overview | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs` |
+| 4 | `/for-buyers` | Public / Guest | Factory buyer value proposition and escalation summary | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs`, `qa-responsive-visual.mjs` |
+| 5 | `/for-suppliers` | Public / Guest | Supplier, dealer, and repair partner workflow overview | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs` |
+| 6 | `/pricing` | Public / Guest | Dynamic published pricing content | `GET /api/v1/public-content` | Passed | `qa-public-auth.mjs`, `qa-full-e2e.mjs` (Admin creates pricing -> visible on `/pricing`) |
+| 7 | `/faq` | Public / Guest | Dynamic published + core FAQ accordion content | `GET /api/v1/public-content` | Passed | `qa-public-auth.mjs` |
+| 8 | `/about` | Public / Guest | Platform background and scope | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs` |
+| 9 | `/contact` | Public / Guest | Public inquiry form (validation + persistent submission) | `POST /api/v1/contact` | Passed | `qa-public-auth.mjs` |
+| 10 | `/security` | Public / Guest | Security and data-isolation disclosures | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs`, `qa-responsive-visual.mjs` |
+| 11 | `/terms` | Public / Guest | Terms of service page | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs` |
+| 12 | `/privacy` | Public / Guest | Privacy policy page | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs` |
+| 13–16 | `/denied`, `/error`, `/maintenance`, `/404` & `*` | Public / Guest | Graceful status & unknown fallback routes with home action | `GET /api/v1/auth/session` | Passed | `qa-public-auth.mjs` |
 
 ---
 

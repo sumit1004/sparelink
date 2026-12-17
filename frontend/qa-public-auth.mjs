@@ -40,7 +40,7 @@ async function checkLayout(route){
 const run=Date.now()
 try{
  // 1. Public pages & interactive controls
- const publicRoutes=['/','/how-it-works','/for-factories','/for-suppliers','/pricing','/about','/contact','/privacy','/terms','/404','/denied','/error','/maintenance']
+ const publicRoutes=['/','/how-it-works','/for-factories','/for-buyers','/for-suppliers','/pricing','/faq','/security','/about','/contact','/privacy','/terms','/404','/denied','/error','/maintenance']
  for(const route of publicRoutes){
   await p.goto(route)
   await p.locator('h1').first().waitFor()
@@ -59,6 +59,8 @@ try{
  await p.getByRole('button',{name:/Peer factories/}).click()
  await p.getByText(/surplus stock and agreed loans/).waitFor()
  await p.locator('details summary').first().click()
+ // Verify Rescue Ladder hero preview is present on landing page
+ await p.getByRole('region',{name:/Illustrative Rescue Ladder sourcing workflow preview/}).waitFor()
  // Mobile menu toggle
  await p.setViewportSize({width:390,height:844})
  await p.getByRole('button',{name:'Navigation'}).click()

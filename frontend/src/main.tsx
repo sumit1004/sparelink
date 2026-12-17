@@ -3,7 +3,7 @@ import {QueryClientProvider} from '@tanstack/react-query'
 import {createBrowserRouter,RouterProvider,Link,Navigate,useLocation,useNavigate,NavLink,useRouteError} from 'react-router-dom'
 import {toast,useSession} from './api/client'
 import {useEffect,useState,lazy,Suspense} from 'react'
-import {Bell,Menu,LogOut,ChevronRight,LayoutGrid,Factory,Boxes,Network,Activity,Users,Settings,MessagesSquare,ClipboardList,ArrowLeft} from 'lucide-react'
+import {Bell,Menu,LogOut,ChevronRight,LayoutGrid,Factory,Boxes,Network,Activity,Users,Settings,MessagesSquare,ClipboardList,ShieldCheck,Layers,CheckCircle2} from 'lucide-react'
 import {Session,useMe,cache,useData,signedIn,call,Brand,Form,fields,PageState,label,prefix} from './ui'
 const Public=lazy(()=>import('./pages/Public'))
 const Dashboard=lazy(()=>import('./pages/Workspace').then(m=>({default:m.Dashboard})))
@@ -36,7 +36,7 @@ function Auth({page}:any){
  const nav=useNavigate(),me=useMe()
  const invite=page==='invite',reg=page==='register',login=page==='login'
  const token=useLocation().hash.slice(1)
- const titles:any={login:'Welcome back',register:'Create your workspace',forgot:'Recover access',reset:'Choose a new password',verify:'Verify your email',invite:'Join your team'}
+ const titles:any={login:'Sign in to SpareLink',register:'Create your workspace',forgot:'Recover access',reset:'Choose a new password',verify:'Verify your email',invite:'Join your team'}
  const [done,set]=useState('')
  const spec=reg?'name email:email phone password:password confirm:password business kind:factory|supplier|dealer|both country city consent:check':login?'email:email password:password remember?:check':page==='forgot'?'email:email purpose:reset|verify':page==='reset'?'password:password confirm:password':invite&&!me?'email:email password:password':''
  const path=reg?'/auth/register':login||invite&&!me?'/auth/login':page==='forgot'?'/auth/recovery':invite?'/invitations/accept':'/auth/redeem/'+page
@@ -48,14 +48,37 @@ function Auth({page}:any){
    nav(home(r),{replace:true})
   }else set(r.message)
  }
- return <main className="auth"><div className="panel"><Brand/><h1>{titles[page]}</h1>{done?<><p>{done}</p><Link to="/login">Sign in →</Link></>:<>
- {reg&&<p>Use at least 12 characters for your password.</p>}
- {page==='verify'&&<p>{token?'Click below to confirm your email address.':<>Open the verification link from your email, or <Link to="/forgot">request a new link</Link>.</>}</p>}
- {page==='reset'&&!token&&<p>Open the password reset link from your email, or <Link to="/forgot">request a new link</Link>.</p>}
- <Form key={path} path={path} schema={fields(spec,{},names)} initial={{kind:new URLSearchParams(location.search).get('kind')||'factory',purpose:'reset'}} transform={(b:any)=>['reset','verify','invite'].includes(page)?{...b,token}:b} onDone={success} submit={login||invite&&!me?'Sign in':invite?'Accept invitation':reg?'Create account':page==='verify'?'Verify email':'Continue'}/>
- {invite&&!me&&<details><summary>Register with invitation</summary><Form path="/auth/register" schema={fields('name phone email:email password:password confirm:password consent:check',{},names)} transform={(b:any)=>({...b,invitation:token})} onDone={success} submit="Join team"/></details>}
- {login?<div className="bar"><Link to="/forgot">Forgot password or verify email</Link><Link to="/register">Register</Link></div>:<Link to="/login">Back to sign in</Link>}
- {reg&&<div className="actions"><Link to="/privacy">Privacy</Link><Link to="/terms">Terms</Link></div>}</>}</div></main>
+ return <div className="authShell">
+  <aside className="authAside">
+   <div>
+    <Brand/>
+    <h2 style={{marginTop:32}}>Industrial emergency spare-parts orchestration</h2>
+    <p>Coordinated breakdown reporting, structured Rescue Ladder sourcing, technical verification, and atomic inventory reservations in one multi-tenant workspace.</p>
+    <div className="authAside-list">
+     <div className="authAside-item"><Layers size={18}/><span><strong>Ordered Rescue Ladder</strong> · Check internal stores, approved vendors, regional dealers, and authorized peer plants.</span></div>
+     <div className="authAside-item"><ShieldCheck size={18}/><span><strong>Organization Isolation</strong> · Strict role permissions across maintenance, procurement, technical reviewers, and suppliers.</span></div>
+     <div className="authAside-item"><CheckCircle2 size={18}/><span><strong>Verification Gate</strong> · Businesses complete onboarding verification before participating in live sourcing networks.</span></div>
+    </div>
+   </div>
+   <small style={{color:'#94a3b8'}}>SpareLink Operations Platform · Authenticated Access</small>
+  </aside>
+  <main className="authMain" id="main-content">
+   <div className="authPanel">
+    <div style={{marginBottom:20}}><Brand/></div>
+    <h1>{titles[page]}</h1>
+    {done?<><p role="status">{done}</p><Link className="btn" to="/login">Sign in →</Link></>:<>
+     {reg&&<p>Passwords require at least 12 characters. Select your organization participation role below.</p>}
+     {login&&<p>Use your registered work email and password to open your organization workspace.</p>}
+     {page==='verify'&&<p>{token?'Click below to confirm your email address.':<>Open the verification link from your email, or <Link to="/forgot">request a new link</Link>.</>}</p>}
+     {page==='reset'&&!token&&<p>Open the password reset link from your email, or <Link to="/forgot">request a new link</Link>.</p>}
+     <Form key={path} path={path} schema={fields(spec,{},names)} initial={{kind:new URLSearchParams(location.search).get('kind')||'factory',purpose:'reset'}} transform={(b:any)=>['reset','verify','invite'].includes(page)?{...b,token}:b} onDone={success} submit={login||invite&&!me?'Sign in':invite?'Accept invitation':reg?'Create account':page==='verify'?'Verify email':'Continue'}/>
+     {invite&&!me&&<details><summary>Register with invitation</summary><Form path="/auth/register" schema={fields('name phone email:email password:password confirm:password consent:check',{},names)} transform={(b:any)=>({...b,invitation:token})} onDone={success} submit="Join team"/></details>}
+     <div className="bar">{login?<><Link to="/forgot">Forgot password or verify email</Link><Link to="/register">Register</Link></>:<Link to="/login">Back to sign in</Link>}</div>
+     {reg&&<div className="actions" style={{marginTop:12}}><Link to="/privacy">Privacy</Link><Link to="/terms">Terms</Link><Link to="/security">Security</Link></div>}
+    </>}
+   </div>
+  </main>
+ </div>
 }
 const factory='overview breakdowns machines inventory network reservations fulfillment approvals restoration reports'
 const supplier='overview requests offers inventory network reservations fulfillment performance'
@@ -87,6 +110,13 @@ function Shell(){
  }
  useEffect(()=>{toggle(false);window.scrollTo(0,0)},[path])
  useEffect(()=>{
+  if(!open)return
+  document.body.style.overflow='hidden'
+  const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape')toggle(false)}
+  window.addEventListener('keydown',onKey)
+  return ()=>{document.body.style.overflow='';window.removeEventListener('keydown',onKey)}
+ },[open])
+ useEffect(()=>{
   if(!b&&!me.user.admin)return
   const stream=new EventSource(prefix+'/events')
   let timer:any
@@ -96,13 +126,13 @@ function Shell(){
  },[me.workspace])
  function links(text:string,base:string){
   return text.split(' ').filter(n=>n&&visible(n)).map(n=>{const Icon=icons[n]||ClipboardList
-   return <NavLink key={n} to={base+'/'+n}><Icon size={17}/>{isAdmin?label(n):titles[n]||label(n)}</NavLink>})
+   return <NavLink key={n} to={base+'/'+n}><Icon size={16} strokeWidth={1.75}/>{isAdmin?label(n):titles[n]||label(n)}</NavLink>})
  }
  const title=isAdmin?label(page||'overview'):titles[page]||label(page||'Workspace')
  function body(){
   if(isAdmin&&!me.user.admin)return <Navigate to="/denied" replace/>
   if(isAdmin&&me.user.admin&&admin.split(' ').includes(page))return <Admin section={page}/>
-  if(!b||page==='workspaces')return <div className="panel"><h2>Select a workspace</h2>{me.memberships.map((m:any)=><button key={m.id} onClick={()=>change(m.id)}>{m.name}</button>)}{!me.memberships.length&&<p>No active membership. Use a team invitation or contact your administrator.</p>}</div>
+  if(!b||page==='workspaces')return <div className="panel"><h2>Select a workspace</h2><div className="actions">{me.memberships.map((m:any)=><button type="button" key={m.id} onClick={()=>change(m.id)}>{m.name}</button>)}</div>{!me.memberships.length&&<p>No active membership. Use a team invitation or contact your administrator.</p>}</div>
   if(page==='onboarding')return <OnboardingPage/>
   if(page==='settings')return <SettingsPage/>
   if(page==='messages')return <Messages/>
@@ -121,13 +151,16 @@ function Shell(){
    default:return <Bookings area={area} page={page}/>
   }
  }
- return <div className="workspace"><aside className={open?'open':''}><Brand/>
+ return <div className="workspace">
+ <a className="skip-link" href="#main-content">Skip to main workspace</a>
+ <div className={open?'drawer-backdrop open':'drawer-backdrop'} onClick={()=>toggle(false)} aria-hidden="true"/>
+ <aside className={open?'open':''} aria-label="Workspace navigation"><Brand/>
  {b&&<select aria-label="Workspace" value={me.workspace} onChange={e=>change(e.target.value)}>{me.memberships.map((m:any)=><option key={m.id} value={m.id}>{m.name}</option>)}</select>}
- {b?.state==='verified'&&<div className="switch">{canFactory&&<Link to="/app/factory/overview">Factory</Link>}{canSupplier&&<Link to="/app/supplier/overview">Supply</Link>}</div>}
- {me.user.admin&&<Link to="/app/admin/overview">Administration</Link>}
- <nav>{links(sections,portal?root:canFactory?'/app/factory':'/app/supplier')}{b&&<><small>Workspace</small>{links(shared,'/app')}</>}</nav></aside>
- <div className="area"><header className="bar"><button className="mobile plain" onClick={()=>toggle(!open)} aria-label="Menu"><Menu/></button><div className="crumb"><Link to={home(me)}>{b?.name||'Platform'}</Link><ChevronRight size={14}/>{title}</div><div className="actions">{b&&<Link to="/app/notifications" aria-label="Notifications"><Bell size={18}/>{unread||''}</Link>}<Link to={b?'/app/settings':'/app/admin/users'}>{me.user.name}</Link><button className="plain" title="Sign out" onClick={async()=>{try{await call('/auth/logout',{});signedIn(null);nav('/login')}catch(e:any){toast(e.message)}}}><LogOut size={17}/></button></div></header>
- <main key={path}><h1>{title}</h1><Suspense fallback={<div className="skeleton" role="status">Loading…</div>}>{body()}</Suspense></main></div></div>
+ {b?.state==='verified'&&<div className="switch">{canFactory&&<Link className={area==='factory'?'active':''} to="/app/factory/overview">Factory</Link>}{canSupplier&&<Link className={area==='supplier'?'active':''} to="/app/supplier/overview">Supply</Link>}</div>}
+ {me.user.admin&&<Link className={isAdmin?'portal-btn active':'portal-btn'} to="/app/admin/overview">Administration</Link>}
+ <nav>{links(sections,portal?root:canFactory?'/app/factory':'/app/supplier')}{b&&<><div className="nav-group">Workspace</div>{links(shared,'/app')}</>}</nav></aside>
+ <div className="area"><header className="bar"><button type="button" className="mobile plain" onClick={()=>toggle(!open)} aria-label="Menu" aria-expanded={open}><Menu size={20}/></button><div className="crumb"><Link to={home(me)}>{b?.name||'Platform'}</Link><ChevronRight size={14}/><span>{title}</span></div><div className="actions">{b&&<Link to="/app/notifications" aria-label="Notifications"><Bell size={17}/>{unread?<span className="num">{unread}</span>:''}</Link>}<Link to={b?'/app/settings':'/app/admin/users'}>{me.user.name}</Link><button type="button" className="plain" title="Sign out" aria-label="Sign out" onClick={async()=>{try{await call('/auth/logout',{});signedIn(null);nav('/login')}catch(e:any){toast(e.message)}}}><LogOut size={16}/></button></div></header>
+ <main id="main-content" key={path}><div className="page-header"><h1>{title}</h1>{b&&<span className={'badge '+b.state}>{b.state}</span>}</div><Suspense fallback={<div className="skeleton" role="status">Loading…</div>}>{body()}</Suspense></main></div></div>
 }
 function App(){
  const path=useLocation().pathname
@@ -138,7 +171,7 @@ function App(){
  useEffect(()=>{let t:any;function handle(e:any){set(e.detail);clearTimeout(t);t=setTimeout(()=>set(''),4400)}
  window.addEventListener('toast',handle);return ()=>{clearTimeout(t);window.removeEventListener('toast',handle)}},[])
  useEffect(()=>{window.scrollTo(0,0)},[path])
- if((auth||privatePage)&&state==='initializing')return <div className="skeleton">Checking session…</div>
+ if((auth||privatePage)&&state==='initializing')return <div className="skeleton" role="status">Checking session…</div>
  if(privatePage&&state==='connection-error')return <PageState q={q}/>
  return <Session.Provider value={q.data}>{message&&<div role="status" className="toast">{message}</div>}
  {auth&&state==='connection-error'&&<PageState q={q}/>}
@@ -147,7 +180,7 @@ function App(){
 function RouteFailure(){
  const error=useRouteError()
  useEffect(()=>{if(import.meta.env.DEV)console.error('Route rendering failed',error)},[error])
- return <main role="alert" className="wrap steps"><h1>Unable to display this page</h1><button onClick={()=>location.reload()}>Retry</button> <a href="/">Return home</a></main>
+ return <main role="alert" className="wrap steps"><h1>Unable to display this page</h1><button type="button" onClick={()=>location.reload()}>Retry</button> <a href="/">Return home</a></main>
 }
 const router=createBrowserRouter([{path:'*',element:<App/>,errorElement:<RouteFailure/>}])
 createRoot(document.getElementById('root')!).render(<QueryClientProvider client={cache}><RouterProvider router={router}/></QueryClientProvider>)

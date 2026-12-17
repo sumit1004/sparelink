@@ -1,22 +1,24 @@
-# Multi-stage Dockerfile for the isolated SpareLink Live Demo gateway.
-# Never mounts production credentials, production DB, Redis, Cloudinary, or SMTP secrets.
+
+# Multi-stage Dockerfile for SpareLink Live Demo
 
 FROM node:22-slim AS frontend-build
+
 WORKDIR /build/frontend
+
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
+
 COPY frontend/ ./
 RUN npm run build
 
+
 FROM ubuntu:24.04 AS demo-runtime
+
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUTF8=1 \
-    PATH="/opt/venv/bin:/usr/sbin:/sbin:${PATH}" \
-    TMPDIR=/tmp/demo \
-    TEMP=/tmp/demo \
-    TMP=/tmp/demo
+    PATH="/opt/venv/bin:/usr/sbin:/sbin:${PATH}"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
@@ -29,7 +31,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* /var/lib/mysql/*
 
 WORKDIR /srv/backend
+
 COPY backend/requirements.lock ./requirements.lock
+
 RUN python3 -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
     && /opt/venv/bin/pip install --no-cache-dir -r requirements.lock \
@@ -40,8 +44,15 @@ COPY --from=frontend-build /build/frontend/dist /srv/frontend/dist
 
 RUN useradd -m -r -s /bin/bash app \
     && mkdir -p /tmp/demo \
-    && chown -R app:app /srv /tmp/demo
+    && chown -R app:app /srv /tmp/demo \
+    && chmod 700 /tmp/demo
+
+ENV TMPDIR=/tmp/demo \
+    TEMP=/tmp/demo \
+    TMP=/tmp/demo
 
 USER app
+
 EXPOSE 8787
+
 CMD ["/opt/venv/bin/python", "-u", "demo_server.py"]

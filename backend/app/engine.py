@@ -40,7 +40,7 @@ def attribute(rule,left,right):
         x,y=convert(left),convert(right)
         method=rule['match']
         ok=y>=x if method=='minimum' else y<=x if method=='maximum' else abs(y-x)<=Decimal(str(rule['tolerance'])) if method=='tolerance' else y==x
-        return 'match' if ok else 'conflict' if rule['critical'] else 'review'
+        return 'match' if ok else 'conflict' if rule['critical'] or rule['mandatory'] else 'review'
     except (KeyError,ValueError,ArithmeticError,TypeError):
         return 'missing or invalid' if rule['mandatory'] else 'optional data absent'
 
@@ -61,7 +61,7 @@ def assess(s,r,o):
     if o.category!=r.category or cat.archived: conflicts.append('category')
     if have['condition'] not in need['conditions']: conflicts.append('condition')
     if not exact and (need['exact'] or need['alternatives']=='none'): conflicts.append('identity required')
-    documented=have.get('documentation') and any(x['mime']=='application/pdf' for x in docs(s,o,o.version))
+    documented=have.get('documentation') and any(x['mime']=='application/pdf' and x['business']==o.supplier for x in docs(s,o,o.version))
     if (cat.rules['documentation'] or (not exact and need['alternatives']=='documented')) and not documented:
         missing.append('manufacturer documentation')
     if not have.get('identity_confirmed'): missing.append('confirmed identity')
@@ -87,18 +87,24 @@ def reliability(s,bid):
     n=completed.count()
     return round(completed.filter(Reservation.state=='fulfilled').count()/n,4) if n>=3 else None
 
-def blockers(s,r,o):
+def blockers(s,r,o,ctx=None):
     reasons=[]
     if o.technical!='eligible': reasons.append(o.technical)
     if o.quantity<r.details['quantity']: reasons.append('insufficient quantity')
     if o.availability!='available': reasons.append(o.availability)
     if min(o.expires,o.confirmation)<=now(): reasons.append('expired')
-    if get(s,Business,o.supplier).state!='verified': reasons.append('business unavailable')
+    sup=ctx['biz'].get(o.supplier) if ctx else get(s,Business,o.supplier)
+    if sup.state!='verified': reasons.append('business unavailable')
+    t=ctx['target'].get(o.target) if ctx else get(s,Target,o.target)
     if o.stock:
-        x=get(s,Stock,o.stock)
+        x=ctx['stock'].get(o.stock) if ctx else get(s,Stock,o.stock)
+        if t.pool!='internal' and x.visibility not in ('network',t.pool): reasons.append('inventory sharing disabled')
         if x.archived or x.quantity-x.reserved<o.quantity: reasons.append('stock changed')
-    t=get(s,Target,o.target)
+    loc_obj=ctx['loc'].get(o.location) if ctx else get(s,Location,o.location)
+    if loc_obj.archived: reasons.append('location archived')
     if t.pool not in r.details['pools'] or t.state=='revoked': reasons.append('scope removed')
+    links=ctx['links'].get(r.business) if ctx else None
+    if t.pool!='internal' and not live_access(s,r,t,links,sup): reasons.append('network permission removed')
     if t.version!=r.version: reasons.append('revision requires reconfirmation')
     return reasons
 
@@ -158,9 +164,11 @@ def recipients(s,r,pool):
     if pool=='internal':
         candidates=[]
         for x,p in s.query(Stock,Part).join(Part).filter(Stock.business==r.business,Stock.archived==False,Part.category==r.category,Stock.quantity>Stock.reserved):
-            if r.details['exact'] and (clean(p.number)!=clean(r.details['number']) or clean(p.manufacturer)!=clean(r.details['manufacturer'])): continue
+            if x.quantity-x.reserved<r.details['quantity'] or x.condition not in r.details['conditions']: continue
+            if (r.details['exact'] or r.details['alternatives']=='none') and (clean(p.number)!=clean(r.details['number']) or clean(p.manufacturer)!=clean(r.details['manufacturer'])): continue
             cat=get(s,Category,r.category)
             matches={rule['name']:attribute(rule,r.details['specs'].get(rule['name']),p.specs.get(rule['name'])) for rule in cat.rules['attributes']}
+            if any(value in ('conflict','missing or invalid') for value in matches.values()): continue
             candidates.append(dict(stock=x.id,number=p.number,available=x.quantity-x.reserved,location=x.location,attributes=matches))
         if candidates: yield r.business,candidates
         return
@@ -174,6 +182,7 @@ def recipients(s,r,pool):
             if not any(l.kind=='vendor' for l in approved): continue
             if r.details['suppliers'] and b.id not in r.details['suppliers']: continue
         if pool=='peer':
+            if b.kind not in ('factory','both'): continue
             if not (r.details['peer_authorized'] and b.profile.get('peers') and any(l.kind=='peer' and l.share for l in approved)): continue
         if pool=='local':
             if b.kind!='dealer' or not b.profile.get('discoverable'): continue

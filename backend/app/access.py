@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 from sqlalchemy import select, or_, update, func
+from sqlalchemy.exc import IntegrityError
 from .core import *
 from .models import *
 
@@ -41,7 +42,9 @@ def view(obj,*fields):
 
 def job(s,kind,ref,key,payload=None):
     if not rows(s,Job,Job.key==key).first():
-        add(s,Job(kind=kind,ref=ref,key=key,payload=payload or {},due=now()))
+        with s.begin_nested():
+            try: add(s,Job(kind=kind,ref=ref,key=key,payload=payload or {},due=now()))
+            except IntegrityError: pass
 
 def log(s,biz,actor,action,obj,request=None,info=None,notify=True):
     s.flush()
@@ -91,7 +94,8 @@ def authenticate(s,cookie):
 def access(request:Request,s=Depends(db,scope='function')):
     a=authenticate(s,request.cookies.get('session'))
     if request.method!='GET':
-        require(hmac.compare_digest(request.headers.get('x-csrf',''),digest('csrf'+a.login.secret)))
+        csrf=request.headers.get('x-csrf','')
+        require(csrf.isascii() and hmac.compare_digest(csrf,digest('csrf'+a.login.secret)))
         require(request.headers.get('x-workspace','')==str(a.bid or ''),'Workspace changed. Reload this page.',409)
     return a
 Auth=Depends(access)
@@ -110,12 +114,22 @@ def issue(s,purpose,email,business=None,roles=None):
 def revoke(s,uid):
     rows(s,Login,Login.user==uid).update({'revoked':True})
 
+def public_tiles():
+    # Only unauthenticated, attributable templates may reach the browser.
+    template=env('MAP_TILES')
+    if not template or not env('MAP_CREDIT'): return ''
+    try: parsed=urlsplit(template)
+    except ValueError: return ''
+    if parsed.scheme!='https' or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment: return ''
+    if not all(k in template for k in ('{z}','{x}','{y}')): return ''
+    return template
+
 def identify(a):
     memberships=[dict(id=b.id,name=b.name,kind=b.kind,state=b.state,roles=m.roles)
         for m,b in a.s.query(Membership,Business).join(Business,Membership.business==Business.id).filter(
         Membership.user==a.uid,Membership.state=='active',Business.state!='suspended')]
     return dict(user=view(a.user),workspace=a.bid,permissions=list(a.permissions),memberships=memberships,
-        csrf=digest('csrf'+a.login.secret),mail=mail(),tiles=env('MAP_TILES'),credit=env('MAP_CREDIT'),
+        csrf=digest('csrf'+a.login.secret),mail=mail(),tiles=public_tiles(),credit=env('MAP_CREDIT'),
         geocoding=bool(env('GEOCODER_URL')),routing=bool(env('ROUTER_URL')),push=bool(env('PUSH_WEBHOOK') and env('PUSH_SECRET')))
 
 class Credentials(Input):
@@ -140,7 +154,7 @@ def password(value,confirm):
 
 def ticket(s,value,purpose):
     i,_,proof=value.partition('.')
-    require(i.isdigit() and len(i)<12,'Invalid link')
+    require(i.isascii() and i.isdigit() and len(i)<12 and proof.isascii(),'Invalid link')
     t=get(s,Ticket,int(i),True)
     require(t.state=='pending' and t.purpose==purpose and t.expires>now() and hmac.compare_digest(digest(t.secret),proof),'Link expired or invalid')
     t.state='used'
@@ -172,7 +186,7 @@ def register(p:Register,s=DB):
         require(p.business and p.city and p.country,'Complete business details')
         b=add(s,Business(name=p.business,kind=p.kind,country=p.country,city=p.city))
         add(s,Membership(user=u.id,business=b.id,roles=['factory_admin'] if p.kind=='factory' else ['supplier_admin'] if p.kind!='both' else ['factory_admin','supplier_admin']))
-        log(s,b.id,u.id,'Business registered',b)
+        log(s,b.id,u.id,'Business registered',b,info={'skip_email':True})
         if mail(): issue(s,'verify',u.email)
     return {'message':'Account created. Verify your email before signing in.' if mail() and not p.invitation else 'Account created. Sign in to continue.'+(' Email delivery is not configured.' if not mail() else '')}
 
@@ -192,6 +206,13 @@ def login(p:Credentials,response:Response,s=DB):
     response.set_cookie('session',raw,max_age=int(span.total_seconds()) if p.remember else None,secure=SECURE,httponly=True,samesite='lax')
     log(s,l.business,u.id,'Signed in',u,notify=False)
     return identify(Access(s,u,l))
+
+@api.get('/auth/session')
+def session_status(request:Request,s=DB):
+    cookie=request.cookies.get('session')
+    if not cookie: return None
+    try: return identify(authenticate(s,cookie))
+    except HTTPException: return None
 
 @api.get('/users/me')
 def me(a=Auth):
@@ -230,6 +251,7 @@ def redeem(purpose:str,p:Redeem,s=DB):
     require(purpose in ('reset','verify'))
     t=ticket(s,p.token,purpose)
     u=rows(s,User,User.email==t.email).first()
+    require(u and not u.suspended,'Link expired or invalid')
     if purpose=='reset':
         u.password=password(p.password,p.confirm)
         revoke(s,u.id)

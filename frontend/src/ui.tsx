@@ -1,7 +1,6 @@
 import {useEffect,useState,useRef,Fragment} from 'react'
 import {TechnicalFields} from './components/TechnicalFields'
 import {useForm} from 'react-hook-form'
-import {z} from 'zod'
 import {Link} from 'react-router-dom'
 import {Eye,EyeOff,Link2,Inbox,ArrowUpDown,X,Download,Search} from 'lucide-react'
 import {cache,call,toast,prefix,useMe} from './api/client'
@@ -69,12 +68,41 @@ export async function upload(file:File){
  data.set('file',file)
  return (await call('/evidence',data)).id
 }
-export function Form({schema,path,initial={},submit='Save',onDone,transform,steps,review=false,onChange,children}:any){
- const [step,next]=useState(0),[error,fail]=useState(''),[visible,toggle]=useState(false)
+export function parseField(f:any,v:any){
+ if(f.type==='file')return v
+ if(f.type==='check'){if(!f.optional&&!v)throw Error(f.title+' is required');return !!v}
+ if(f.type==='multi'){
+  const selected=(Array.isArray(v)?v:v?[v]:[]).map((i:any)=>/^\d+$/.test(i)?Number(i):i)
+  if(!f.optional&&!selected.length)throw Error(f.title+' is required')
+  return selected
+ }
+ const clean=typeof v==='string'?v.trim():v
+ if(clean===''||clean==null){if(!f.optional)throw Error(f.title+' is required');return undefined}
+ if(f.type==='email'&&!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean))throw Error(f.title+': enter a valid email address.')
+ if(f.type==='json'){try{return JSON.parse(clean)}catch{throw Error('Invalid JSON in '+f.title)}}
+ if(f.type==='datetime-local')return new Date(clean).toISOString()
+ if(f.type==='number'||f.type==='select'&&/^\d+$/.test(String(clean)))return Number(clean)
+ return clean
+}
+export function FieldList({schema,register,control,category,visible,toggle,idPrefix='f-'}:any){
+ return <div className="formGrid">{schema.map(({key,title,type,optional,options}:any)=>{
+ const technical=type==='json'&&['specs','attributes'].includes(key)
+ const props=technical?{}:register(key)
+ const fid=idPrefix+key
+ return <div className={['area','json','file','multi','check'].includes(type)?'wide field':'field'} key={key}>
+ {type==='multi'?<fieldset><legend>{title}</legend>{!options?.length&&<small>No options available</small>}{options?.map((o:any)=>{const [v,n]=Array.isArray(o)?o:[o,o];return <label key={v}><input type="checkbox" {...props} value={v}/>{n}</label>})}</fieldset>:
+ type==='check'?<label><input type="checkbox" {...props}/>{title}</label>:<><label htmlFor={fid}>{title}{!optional&&' *'}</label>
+ {technical?<TechnicalFields name={key} control={control} category={(cache.getQueryData<any[]>(['/categories'])||[]).find(c=>c.id===Number(category))}/>:type==='select'?<select id={fid} {...props}><option value="">Select…</option>{options.map((o:any)=>{const [v,n]=Array.isArray(o)?o:[o,o];return <option key={v} value={v}>{n}</option>})}</select>:
+ ['area','json'].includes(type)?<textarea rows={type==='json'?5:3} id={fid} {...props}/>:<div className="control"><input type={type==='password'&&visible?'text':type} id={fid} {...props} multiple={type==='file'} accept={type==='file'?'.pdf,.jpg,.jpeg,.png':undefined} step="any"/>{type==='password'&&toggle&&<button className="plain" type="button" aria-label="Toggle password visibility" onClick={()=>toggle(!visible)}>{visible?<EyeOff/>:<Eye/>}</button>}</div>}</>}
+ </div>})}</div>
+}
+export function Form({schema,path,initial={},submit='Save',onDone,transform,steps,review=false,onChange,idPrefix='f-',children}:any){
+ const [step,next]=useState(0),[maxStep,setMax]=useState(0),[error,fail]=useState(''),[visible,toggle]=useState(false)
  const sections:any[]=steps||[{schema}]
  const all:any[]=sections.flatMap(x=>x.schema)
  const defaults:Row={}
  for(const {key,type} of all){
+  if(type==='file'){defaults[key]=undefined;continue}
   let v=initial[key]
   if(type==='json'&&v!==undefined)v=JSON.stringify(v,null,2)
   if(type==='datetime-local'&&v){const d=new Date(v+(!/Z|[+-]\d\d:\d\d$/.test(v)?'Z':''));v=new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,16)}
@@ -83,46 +111,42 @@ export function Form({schema,path,initial={},submit='Save',onDone,transform,step
  const {register,control,watch,handleSubmit,getValues,formState:{isSubmitting}}=useForm({defaultValues:defaults})
  const category=watch('category')
  const end=sections.length-1+Number(review)
- function parse(f:any,v:any){
-  if(f.type==='file')return v
-  if(f.type==='check'){if(!f.optional&&!v)throw Error(f.title+' is required');return !!v}
-  if(f.type==='multi')return (Array.isArray(v)?v:v?[v]:[]).map((i:any)=>/^\d+$/.test(i)?Number(i):i)
-  if(v===''||v==null){if(!f.optional)throw Error(f.title+' is required');return undefined}
-  if(f.type==='email'&&!z.string().email().safeParse(v).success)throw Error('Check your email address')
-  if(f.type==='json'){try{return JSON.parse(v)}catch{throw Error('Invalid JSON in '+f.title)}}
-  if(f.type==='datetime-local')return new Date(v).toISOString()
-  if(f.type==='number'||f.type==='select'&&/^\d+$/.test(v))return Number(v)
-  return v
- }
  const save=handleSubmit(async values=>{
   fail('')
   try{
-   if(step<end){sections[step].schema.forEach((f:any)=>parse(f,values[f.key]));next(step+1);return}
+   if(step<end){
+    sections[step].schema.forEach((f:any)=>parseField(f,values[f.key]))
+    const to=step+1
+    setMax(m=>Math.max(m,to))
+    next(to)
+    return
+   }
    const body:Row={}
    for(const f of all){
-    const value=parse(f,values[f.key])
+    const value=parseField(f,values[f.key])
     if(f.type==='file'){body[f.key]=[];for(const file of Array.from(value||[]) as File[])body[f.key].push(await upload(file))}
     else if(value!==undefined)body[f.key]=value
    }
+   if(body.password&&('confirm' in body)&&(body.password.length<12||body.password!==body.confirm))throw Error('Enter matching passwords of at least 12 characters')
    const payload=transform?await transform(body):body
    const result=path?await call(path,payload):payload
-   if(path){toast(result?.message||'Saved');cache.invalidateQueries()}
+   if(path){toast(result?.message||'Saved');if(!path.startsWith('/auth/')&&path!=='/invitations/accept')await cache.invalidateQueries()}
    await onDone?.(result,body)
   }catch(e:any){fail(e.message)}
  })
+ const navSteps=steps?[...sections,...(review?[{title:'Review'}]:[])]:[]
  return <form onSubmit={save} onChange={()=>onChange?.(getValues())} noValidate>
- {steps&&<div className="stepsBar">{[...sections,...(review?[{title:'Review'}]:[])].map((x,i)=><span className={i===step?'active':''} key={i}>{i+1}. {x.title}</span>)}</div>}
- {sections.map((section,i)=><div key={i} hidden={i!==step}><div className="formGrid">{section.schema.map(({key,title,type,optional,options}:any)=>{
- const technical=type==='json'&&['specs','attributes'].includes(key)
- const props=technical?{}:register(key)
- return <div className={['area','json','file','multi','check'].includes(type)?'wide field':'field'} key={key}>
- {type==='multi'?<fieldset><legend>{title}</legend>{!options?.length&&<small>No options available</small>}{options?.map((o:any)=>{const [v,n]=Array.isArray(o)?o:[o,o];return <label key={v}><input type="checkbox" {...props} value={v}/>{n}</label>})}</fieldset>:
- type==='check'?<label><input type="checkbox" {...props}/>{title}</label>:<><label htmlFor={'f-'+key}>{title}{!optional&&' *'}</label>
- {technical?<TechnicalFields name={key} control={control} category={(cache.getQueryData<any[]>(['/categories'])||[]).find(c=>c.id===Number(category))}/>:type==='select'?<select id={'f-'+key} {...props}><option value="">Select…</option>{options.map((o:any)=>{const [v,n]=Array.isArray(o)?o:[o,o];return <option key={v} value={v}>{n}</option>})}</select>:
- ['area','json'].includes(type)?<textarea rows={type==='json'?5:3} id={'f-'+key} {...props}/>:<div className="control"><input type={type==='password'&&visible?'text':type} id={'f-'+key} {...props} multiple={type==='file'} accept={type==='file'?'.pdf,.jpg,.jpeg,.png':undefined} step="any"/>{type==='password'&&<button className="plain" type="button" aria-label="Toggle password visibility" onClick={()=>toggle(!visible)}>{visible?<EyeOff/>:<Eye/>}</button>}</div>}</>}
- </div>})}</div>{section.extra}</div>)}
+ {steps&&<div className="stepsBar" role="tablist" aria-label="Form steps">{navSteps.map((x,i)=>{
+  const locked=i>maxStep
+  return <button type="button" key={i} role="tab" aria-selected={i===step} aria-current={i===step?'step':undefined} data-locked={locked?'true':undefined} title={locked?'Complete step '+(maxStep+1)+' ('+navSteps[maxStep].title+') first':undefined} className={i===step?'active':locked?'locked':'done'} onClick={()=>{
+   if(i===step)return
+   if(locked){fail('Complete step '+(maxStep+1)+' ('+navSteps[maxStep].title+') and select Continue before opening '+x.title+'.');return}
+   fail('');next(i)
+  }}>{i+1}. {x.title}</button>
+ })}</div>}
+ {sections.map((section,i)=><div key={i} hidden={i!==step}><FieldList schema={section.schema} register={register} control={control} category={category} visible={visible} toggle={toggle} idPrefix={idPrefix}/>{section.extra}</div>)}
  {step===sections.length&&<Facts row={Object.fromEntries(all.map(f=>[f.title,f.type==='file'?Array.from(getValues(f.key)||[]).map((x:any)=>x.name):getValues(f.key)]))}/>}
- {children}{error&&<p role="alert">{error}</p>}<div className="actions">{step>0&&<button type="button" onClick={()=>{fail('');next(step-1)}}>Back</button>}<button className="btn" disabled={isSubmitting}>{isSubmitting?'Saving…':step<end?'Continue':submit}</button></div></form>
+ {children}{error&&<p role="alert">{error}</p>}<div className="actions">{step>0&&<button disabled={isSubmitting} type="button" onClick={()=>{fail('');next(step-1)}}>Back</button>}<button className="btn" disabled={isSubmitting}>{isSubmitting?'Saving…':step<end?'Continue':submit}</button></div></form>
 }
 export function Files({files=[]}:any){
  return <div className="actions">{files.map((f:any)=><a key={f.id} href={prefix+'/evidence/'+f.id} target="_blank" rel="noreferrer">{f.mime.startsWith('image')&&<img className="thumb" src={prefix+'/evidence/'+f.id}/>} {f.name} · {display(f.created)}</a>)}</div>

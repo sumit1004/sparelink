@@ -101,6 +101,7 @@ class CategoryEdit(Rules):
 @api.post('/admin/categories')
 def rules(p:CategoryEdit,id:int=0,a=Auth):
     a.admin()
+    require(len(p.name)<=150,'Category name exceeds 150 characters')
     require(len(set(x.name for x in p.attributes))==len(p.attributes),'Attribute names must be unique')
     for rule in p.attributes:
         require(rule.type=='number' or not rule.units and rule.match=='exact','Only numeric rules support conversions or ranges')
@@ -151,16 +152,34 @@ def admin(section:str,search:str='',page:int=1,a=Auth):
     if section=='audit':
         q=rows(s,Event)
         if search:
+            require(not search.isdigit() or len(search)<12,'Search ID too long')
             q=q.filter(or_(Event.action.contains(search,autoescape=True),Event.entity.contains(search,autoescape=True),
                 Event.business==int(search) if search.isdigit() else False,Event.actor==int(search) if search.isdigit() else False,Event.request==int(search) if search.isdigit() else False))
         return dict(count=q.count(),items=[dict(**view(e,'id','business','actor','action','entity','ref','request','created'),fields=list(e.info)) for e in q.order_by(Event.id.desc()).offset(max(0,page-1)*30).limit(30)])
     if section=='routing': return dict(current=policy(s),history=rows(s,Revision,Revision.entity==Setting.__tablename__).all())
     if section=='categories': return dict(items=rows(s,Category).all(),history=rows(s,Revision,Revision.entity==Category.__tablename__).all())
-    if section=='businesses': return [dict(**view(b),files=docs(s,b),locations=rows(s,Location,Location.business==b.id).all()) for b in rows(s,Business)]
-    if section=='users': return [dict(**view(u),memberships=rows(s,Membership,Membership.user==u.id).all()) for u in rows(s,User)]
+    if section=='businesses':
+        bs=rows(s,Business).all()
+        bids=[b.id for b in bs]
+        fmap=docs_map(s,Business,bids)
+        lmap={bid:[] for bid in bids}
+        if bids:
+            for l in rows(s,Location,Location.business.in_(bids)): lmap[l.business].append(l)
+        return [dict(**view(b),files=fmap.get(b.id,[]),locations=lmap.get(b.id,[])) for b in bs]
+    if section=='users':
+        us=rows(s,User).all()
+        mmap={u.id:[] for u in us}
+        if us:
+            for m in rows(s,Membership,Membership.user.in_([u.id for u in us])): mmap[m.user].append(m)
+        return [dict(**view(u),memberships=mmap.get(u.id,[])) for u in us]
     if section=='requests': return [view(r,'id','business','urgency','state','deadline','stages','next_run') for r in rows(s,Incident)]
     if section=='reservations': return [view(b,'id','buyer','supplier','request','state','fulfillment','expires','handover','received') for b in rows(s,Reservation)]
-    if section=='support': return [dict(**view(c),history=rows(s,Revision,Revision.entity==Case.__tablename__,Revision.ref==c.id).all()) for c in rows(s,Case)]
+    if section=='support':
+        cs=rows(s,Case).all()
+        hmap={c.id:[] for c in cs}
+        if cs:
+            for rev in rows(s,Revision,Revision.entity==Case.__tablename__,Revision.ref.in_([c.id for c in cs])): hmap[rev.ref].append(rev)
+        return [dict(**view(c),history=hmap.get(c.id,[])) for c in cs]
     if section=='jobs': return [view(j) for j in rows(s,Job,Job.state!='done').order_by(Job.id.desc())]
     if section=='content': return rows(s,Content).all()
     raise HTTPException(404,'Unknown section')

@@ -1,15 +1,27 @@
 import {createRoot} from 'react-dom/client'
 import {QueryClientProvider} from '@tanstack/react-query'
-import {createBrowserRouter,RouterProvider,Link,Navigate,useLocation,useNavigate,NavLink} from 'react-router-dom'
-import {useEffect,useState} from 'react'
+import {createBrowserRouter,RouterProvider,Link,Navigate,useLocation,useNavigate,NavLink,useRouteError} from 'react-router-dom'
+import {toast,useSession} from './api/client'
+import {useEffect,useState,lazy,Suspense} from 'react'
 import {Bell,Menu,LogOut,ChevronRight,LayoutGrid,Factory,Boxes,Network,Activity,Users,Settings,MessagesSquare,ClipboardList,ArrowLeft} from 'lucide-react'
 import {Session,useMe,cache,useData,signedIn,call,Brand,Form,fields,PageState,label,prefix} from './ui'
-import Public from './pages/Public'
-import {Dashboard,SettingsPage,Team,Notifications,Support,Messages} from './pages/Workspace'
-import {Assets,Directory} from './pages/Assets'
-import {Breakdowns,Incident,ReportForm,Enquiries,Offers} from './pages/Sourcing'
-import {Bookings} from './pages/Recovery'
-import Admin from './pages/Admin'
+const Public=lazy(()=>import('./pages/Public'))
+const Dashboard=lazy(()=>import('./pages/Workspace').then(m=>({default:m.Dashboard})))
+const OnboardingPage=lazy(()=>import('./pages/Workspace').then(m=>({default:m.OnboardingPage})))
+const SettingsPage=lazy(()=>import('./pages/Workspace').then(m=>({default:m.SettingsPage})))
+const Team=lazy(()=>import('./pages/Workspace').then(m=>({default:m.Team})))
+const Notifications=lazy(()=>import('./pages/Workspace').then(m=>({default:m.Notifications})))
+const Support=lazy(()=>import('./pages/Workspace').then(m=>({default:m.Support})))
+const Messages=lazy(()=>import('./pages/Workspace').then(m=>({default:m.Messages})))
+const Assets=lazy(()=>import('./pages/Assets').then(m=>({default:m.Assets})))
+const Directory=lazy(()=>import('./pages/Assets').then(m=>({default:m.Directory})))
+const Breakdowns=lazy(()=>import('./pages/Sourcing').then(m=>({default:m.Breakdowns})))
+const Incident=lazy(()=>import('./pages/Sourcing').then(m=>({default:m.Incident})))
+const ReportForm=lazy(()=>import('./pages/Sourcing').then(m=>({default:m.ReportForm})))
+const Enquiries=lazy(()=>import('./pages/Sourcing').then(m=>({default:m.Enquiries})))
+const Offers=lazy(()=>import('./pages/Sourcing').then(m=>({default:m.Offers})))
+const Bookings=lazy(()=>import('./pages/Recovery').then(m=>({default:m.Bookings})))
+const Admin=lazy(()=>import('./pages/Admin'))
 import './styles.css'
 
 export function home(m:any){
@@ -23,7 +35,7 @@ export function home(m:any){
 function Auth({page}:any){
  const nav=useNavigate(),me=useMe()
  const invite=page==='invite',reg=page==='register',login=page==='login'
- const [token]=useState(()=>location.hash.slice(1))
+ const token=useLocation().hash.slice(1)
  const titles:any={login:'Welcome back',register:'Create your workspace',forgot:'Recover access',reset:'Choose a new password',verify:'Verify your email',invite:'Join your team'}
  const [done,set]=useState('')
  const spec=reg?'name email:email phone password:password confirm:password business kind:factory|supplier|dealer|both country city consent:check':login?'email:email password:password remember?:check':page==='forgot'?'email:email purpose:reset|verify':page==='reset'?'password:password confirm:password':invite&&!me?'email:email password:password':''
@@ -38,7 +50,9 @@ function Auth({page}:any){
  }
  return <main className="auth"><div className="panel"><Brand/><h1>{titles[page]}</h1>{done?<><p>{done}</p><Link to="/login">Sign in →</Link></>:<>
  {reg&&<p>Use at least 12 characters for your password.</p>}
- <Form key={path} path={path} schema={fields(spec,{},names)} initial={{kind:new URLSearchParams(location.search).get('kind')||'factory',purpose:'reset'}} transform={(b:any)=>({...b,token})} onDone={success} submit={login||invite&&!me?'Sign in':invite?'Accept invitation':reg?'Create account':'Continue'}/>
+ {page==='verify'&&<p>{token?'Click below to confirm your email address.':<>Open the verification link from your email, or <Link to="/forgot">request a new link</Link>.</>}</p>}
+ {page==='reset'&&!token&&<p>Open the password reset link from your email, or <Link to="/forgot">request a new link</Link>.</p>}
+ <Form key={path} path={path} schema={fields(spec,{},names)} initial={{kind:new URLSearchParams(location.search).get('kind')||'factory',purpose:'reset'}} transform={(b:any)=>['reset','verify','invite'].includes(page)?{...b,token}:b} onDone={success} submit={login||invite&&!me?'Sign in':invite?'Accept invitation':reg?'Create account':page==='verify'?'Verify email':'Continue'}/>
  {invite&&!me&&<details><summary>Register with invitation</summary><Form path="/auth/register" schema={fields('name phone email:email password:password confirm:password consent:check',{},names)} transform={(b:any)=>({...b,invitation:token})} onDone={success} submit="Join team"/></details>}
  {login?<div className="bar"><Link to="/forgot">Forgot password or verify email</Link><Link to="/register">Register</Link></div>:<Link to="/login">Back to sign in</Link>}
  {reg&&<div className="actions"><Link to="/privacy">Privacy</Link><Link to="/terms">Terms</Link></div>}</>}</div></main>
@@ -68,8 +82,8 @@ function Shell(){
  const visible=(n:string)=>!['team','reports','performance','network','approvals','requests','offers'].includes(n)||isAdmin||(
  n==='team'?has('manage'):n==='network'?has('network'):n==='approvals'?has('buy','review'):['requests','offers'].includes(n)?canSupplier:has('report'))
  async function change(id:string){
-  const m=await call('/businesses/'+id+'/switch',{})
-  signedIn(m);nav(home(m))
+  try{const m=await call('/businesses/'+id+'/switch',{})
+  signedIn(m);nav(home(m))}catch(e:any){toast(e.message)}
  }
  useEffect(()=>{toggle(false);window.scrollTo(0,0)},[path])
  useEffect(()=>{
@@ -77,7 +91,7 @@ function Shell(){
   const stream=new EventSource(prefix+'/events')
   let timer:any
   stream.onmessage=()=>{clearTimeout(timer);timer=setTimeout(()=>cache.invalidateQueries(),280)}
-  stream.onerror=()=>cache.invalidateQueries({queryKey:['/users/me']})
+  stream.onerror=()=>{cache.invalidateQueries({queryKey:['/users/me']})}
   return ()=>{stream.close();clearTimeout(timer)}
  },[me.workspace])
  function links(text:string,base:string){
@@ -86,14 +100,16 @@ function Shell(){
  }
  const title=isAdmin?label(page||'overview'):titles[page]||label(page||'Workspace')
  function body(){
+  if(isAdmin&&!me.user.admin)return <Navigate to="/denied" replace/>
   if(isAdmin&&me.user.admin&&admin.split(' ').includes(page))return <Admin section={page}/>
   if(!b||page==='workspaces')return <div className="panel"><h2>Select a workspace</h2>{me.memberships.map((m:any)=><button key={m.id} onClick={()=>change(m.id)}>{m.name}</button>)}{!me.memberships.length&&<p>No active membership. Use a team invitation or contact your administrator.</p>}</div>
-  if(page==='settings'||page==='onboarding')return <SettingsPage/>
+  if(page==='onboarding')return <OnboardingPage/>
+  if(page==='settings')return <SettingsPage/>
+  if(page==='messages')return <Messages/>
   if(page==='notifications')return <Notifications/>
   if(page==='team'&&visible(page))return <Team/>
   if(page==='support'&&!isAdmin)return <Support/>
   if(b.state!=='verified')return <Navigate replace to="/app/onboarding"/>
-  if(page==='messages')return <Messages/>
   if(!portal||isAdmin||!sections.split(' ').includes(page)||!visible(page)||area==='factory'&&!canFactory||area==='supplier'&&!canSupplier)return <Navigate to="/denied"/>
   switch(page){
    case 'reports':case 'performance':case 'overview': return <Dashboard side={area} reports={page!=='overview'}/>
@@ -110,22 +126,28 @@ function Shell(){
  {b?.state==='verified'&&<div className="switch">{canFactory&&<Link to="/app/factory/overview">Factory</Link>}{canSupplier&&<Link to="/app/supplier/overview">Supply</Link>}</div>}
  {me.user.admin&&<Link to="/app/admin/overview">Administration</Link>}
  <nav>{links(sections,portal?root:canFactory?'/app/factory':'/app/supplier')}{b&&<><small>Workspace</small>{links(shared,'/app')}</>}</nav></aside>
- <div className="area"><header className="bar"><button className="mobile plain" onClick={()=>toggle(!open)} aria-label="Menu"><Menu/></button><div className="crumb"><Link to={home(me)}>{b?.name||'Platform'}</Link><ChevronRight size={14}/>{title}</div><div className="actions">{b&&<Link to="/app/notifications" aria-label="Notifications"><Bell size={18}/>{unread||''}</Link>}<Link to={b?'/app/settings':'/app/admin/users'}>{me.user.name}</Link><button className="plain" title="Sign out" onClick={async()=>{await call('/auth/logout',{});signedIn(null);nav('/login')}}><LogOut size={17}/></button></div></header>
- <main key={path}><h1>{title}</h1>{body()}</main></div></div>
+ <div className="area"><header className="bar"><button className="mobile plain" onClick={()=>toggle(!open)} aria-label="Menu"><Menu/></button><div className="crumb"><Link to={home(me)}>{b?.name||'Platform'}</Link><ChevronRight size={14}/>{title}</div><div className="actions">{b&&<Link to="/app/notifications" aria-label="Notifications"><Bell size={18}/>{unread||''}</Link>}<Link to={b?'/app/settings':'/app/admin/users'}>{me.user.name}</Link><button className="plain" title="Sign out" onClick={async()=>{try{await call('/auth/logout',{});signedIn(null);nav('/login')}catch(e:any){toast(e.message)}}}><LogOut size={17}/></button></div></header>
+ <main key={path}><h1>{title}</h1><Suspense fallback={<div className="skeleton" role="status">Loading…</div>}>{body()}</Suspense></main></div></div>
 }
 function App(){
  const path=useLocation().pathname
  const [message,set]=useState('')
  const auth=['login','register','forgot','reset','verify','invite'].includes(path.slice(1))
  const privatePage=path==='/app'||path.startsWith('/app/')
- const q=useData('/users/me',privatePage||auth)
+ const {q,state}=useSession(privatePage||auth)
  useEffect(()=>{let t:any;function handle(e:any){set(e.detail);clearTimeout(t);t=setTimeout(()=>set(''),4400)}
  window.addEventListener('toast',handle);return ()=>{clearTimeout(t);window.removeEventListener('toast',handle)}},[])
- useEffect(()=>window.scrollTo(0,0),[path])
- if((auth||privatePage)&&q.isLoading)return <PageState q={q}/>
- if(privatePage&&!q.data&&q.error&&(q.error as any).status!==401)return <PageState q={q}/>
+ useEffect(()=>{window.scrollTo(0,0)},[path])
+ if((auth||privatePage)&&state==='initializing')return <div className="skeleton">Checking session…</div>
+ if(privatePage&&state==='connection-error')return <PageState q={q}/>
  return <Session.Provider value={q.data}>{message&&<div role="status" className="toast">{message}</div>}
- {privatePage?(!q.data||path==='/app'?<Navigate to={home(q.data)} replace/>:<Shell/>):auth?<Auth page={path.slice(1)} key={path}/>:<Public key={path}/>}</Session.Provider>
+ {auth&&state==='connection-error'&&<PageState q={q}/>}
+ {privatePage?(!q.data||path==='/app'?<Navigate to={home(q.data)} replace/>:<Shell key={q.data.user.id+'-'+q.data.workspace}/>):auth?<Auth page={path.slice(1)} key={path}/>:<Suspense fallback={<div className="skeleton" role="status">Loading…</div>}><Public key={path}/></Suspense>}</Session.Provider>
 }
-const router=createBrowserRouter([{path:'*',element:<App/>,errorElement:<main className="wrap steps"><h1>Unable to display this page</h1><a href="/">Return home</a></main>}])
+function RouteFailure(){
+ const error=useRouteError()
+ useEffect(()=>{if(import.meta.env.DEV)console.error('Route rendering failed',error)},[error])
+ return <main role="alert" className="wrap steps"><h1>Unable to display this page</h1><button onClick={()=>location.reload()}>Retry</button> <a href="/">Return home</a></main>
+}
+const router=createBrowserRouter([{path:'*',element:<App/>,errorElement:<RouteFailure/>}])
 createRoot(document.getElementById('root')!).render(<QueryClientProvider client={cache}><RouterProvider router={router}/></QueryClientProvider>)

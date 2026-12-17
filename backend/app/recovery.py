@@ -52,7 +52,9 @@ def agreement(id:int,action:Literal['accept','reject','cancel','release'],p:Agre
     s=a.s
     if a.bid==b.supplier and (action in ('accept','reject') or a.bid!=b.buyer): a.need('stock','sell')
     else: a.need('buy')
-    if action=='accept' and b.accepted: return b
+    if action=='accept':
+        require(b.supplier==a.bid)
+        if b.state=='accepted' and b.accepted: return b
     require(b.state in ('pending','accepted') and not b.handover and b.expires>now(),'Reservation is no longer changeable',409)
     if action!='accept':
         if action=='reject': require(b.supplier==a.bid and b.state=='pending')
@@ -75,17 +77,22 @@ def agreement(id:int,action:Literal['accept','reject','cancel','release'],p:Agre
     notify(s,r,b.supplier,a.uid,'Reservation accepted',b)
     return b
 
-def booking(s,b,bid):
-    o=get(s,Offer,b.offer)
-    return dict(**view(b),source=get(s,Business,b.supplier).name,part=o.details['number'],files=docs(s,b) if bid==b.buyer else docs(s,b,1),
-        history=rows(s,Event,Event.entity==Reservation.__tablename__,Event.ref==b.id,Event.business==bid).order_by(Event.id).all())
-
 @api.get('/reservations')
 @api.get('/fulfillments')
 def reservations(side:Literal['buyer','supplier']='buyer',a=Auth):
     a.need()
     if side=='supplier': a.need('sell','stock','manage')
-    return [booking(a.s,b,a.bid) for b in rows(a.s,Reservation,getattr(Reservation,side)==a.bid).order_by(Reservation.id.desc())]
+    items=rows(a.s,Reservation,getattr(Reservation,side)==a.bid).order_by(Reservation.id.desc()).all()
+    if not items: return []
+    offers={o.id:o for o in rows(a.s,Offer,Offer.id.in_({b.offer for b in items}))}
+    sups={x.id:x.name for x in rows(a.s,Business,Business.id.in_({b.supplier for b in items}))}
+    bdocs={b.id:[] for b in items}
+    for d in rows(a.s,Document,Document.entity==Reservation.__tablename__,Document.ref.in_([b.id for b in items])):
+        if a.bid==b.buyer or d.version==1: bdocs[d.ref].append(view(d))
+    bevents={b.id:[] for b in items}
+    for e in rows(a.s,Event,Event.entity==Reservation.__tablename__,Event.ref.in_([b.id for b in items]),Event.business==a.bid).order_by(Event.id):
+        bevents[e.ref].append(e)
+    return [dict(**view(b),source=sups[b.supplier],part=offers[b.offer].details['number'],files=bdocs[b.id],history=bevents[b.id]) for b in items]
 
 class Transfer(Reason,Files):
     quantity:int|None=Field(None,ge=0)
@@ -155,9 +162,24 @@ def conversations(a=Auth):
     q=a.s.query(Target,Incident).join(Incident).filter(Target.state!='revoked')
     allowed=Incident.business==a.bid
     if a.permissions.intersection({'sell','stock','manage'}): allowed=or_(allowed,Target.supplier==a.bid)
+    pairs=q.filter(allowed).all()
+    if not pairs: return []
+    buyers={r.business for _,r in pairs}
+    all_biz=buyers|{t.supplier for t,_ in pairs}
+    biz_map={b.id:b for b in rows(a.s,Business,Business.id.in_(all_biz))}
+    links_by_buyer={}
+    for l in rows(a.s,Link,or_(Link.buyer.in_(buyers),Link.supplier.in_(buyers))):
+        for b in buyers:
+            if b in (l.buyer,l.supplier): links_by_buyer.setdefault(b,[]).append(l)
+    visible=[(t,r) for t,r in pairs if a.bid==r.business or live_access(a.s,r,t,links_by_buyer.get(r.business,[]),biz_map.get(t.supplier))]
+    if not visible: return []
     seen=read_ids(a,'message')
-    return [dict(id=t.id,request=t.request,name=get(a.s,Business,t.supplier if a.bid==r.business else r.business).name,
-        unread=rows(a.s,Message,Message.target==t.id,Message.actor!=a.uid,Message.id.notin_(seen)).count()) for t,r in q.filter(allowed)]
+    msg_q=a.s.query(Message.target,func.count(Message.id)).filter(Message.target.in_([t.id for t,_ in visible]),Message.actor!=a.uid)
+    if seen: msg_q=msg_q.filter(Message.id.notin_(seen))
+    unread_map=dict(msg_q.group_by(Message.target).all())
+    return [dict(id=t.id,request=t.request,title=r.title,pool=t.pool,request_state=r.state,target_state=t.state,
+        name=biz_map[t.supplier if a.bid==r.business else r.business].name,
+        unread=unread_map.get(t.id,0)) for t,r in visible]
 
 def read_ids(a,entity):
     return [x.ref for x in rows(a.s,Read,Read.user==a.uid,Read.entity==entity)]
@@ -180,7 +202,7 @@ class Post(Files):
 def send(id:int,p:Post,a=Auth):
     t=get(a.s,Target,id)
     r=target_access(a,t)
-    require(r.state not in FINAL)
+    require(r.state not in FINAL and live_access(a.s,r,t))
     m=add(a.s,Message(business=a.bid,target=id,actor=a.uid,body=p.body))
     bind(a,p.files,m)
     notify(a.s,r,t.supplier,a.uid,'New message',m,{'target':id})

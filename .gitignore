@@ -6,4 +6,9 @@ dist/
 .venv/
 private/
 celerybeat*
+.audit-*
+backend/.audit-*
+backend/.native.lock
+backend/.native.*.log
+backend/.env.*
 *.tsbuildinfo

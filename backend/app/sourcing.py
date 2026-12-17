@@ -82,23 +82,82 @@ def breakdowns(search:str='',state:str='',urgency:str='',location:int=0,machine:
     count=q.count()
     q=q.order_by(field.desc() if sort.startswith('-') else field,Incident.id)
     if not export: q=q.offset((page-1)*20).limit(20)
+    items=q.all()
+    if not items: return dict(count=count,items=[])
+    users={u.id:u.name for u in rows(a.s,User,User.id.in_({r.owner for r in items}))}
+    active_ids=[r.id for r in items if r.state in ACTIVE]
+    eligible_map={rid:0 for rid in active_ids}
+    if active_ids:
+        for o in rows(a.s,Offer,Offer.request.in_(active_ids)):
+            if 'score' in (o.ranking or {}): eligible_map[o.request]=eligible_map.get(o.request,0)+1
     return dict(count=count,items=[dict(**view(r,'id','title','severity','urgency','deadline','created','state','machine','location'),
-        owner=get(a.s,User,r.owner).name,eligible=sum('score' in o.ranking for o in rows(a.s,Offer,Offer.request==r.id)) if r.state in ACTIVE else 0) for r in q])
+        owner=users.get(r.owner),eligible=eligible_map.get(r.id,0)) for r in items])
 
-def offer_view(s,o,buyer=True):
-    loc=get(s,Location,o.location)
+def _load_offer_ctx(s,offers,buyer=True):
+    if not offers: return {}
+    loc_ids={o.location for o in offers}
+    req_ids={o.request for o in offers}
+    tgt_ids={o.target for o in offers}
+    biz_ids={o.supplier for o in offers}
+    rev_ids={o.reviewer for o in offers if o.reviewer}
+    stk_ids={o.stock for o in offers if o.stock}
+    offer_ids={o.id for o in offers}
+    reqs={x.id:x for x in rows(s,Incident,Incident.id.in_(req_ids))}
+    cat_ids={r.category for r in reqs.values()}
+    all_biz=biz_ids|{r.business for r in reqs.values()}
+    docs_by_offer={oid:[] for oid in offer_ids}
+    for d in rows(s,Document,Document.entity==Offer.__tablename__,Document.ref.in_(offer_ids)):
+        docs_by_offer[d.ref].append(d)
+    links_by_buyer={}
+    if buyer and reqs:
+        buyers={r.business for r in reqs.values()}
+        for l in rows(s,Link,or_(Link.buyer.in_(buyers),Link.supplier.in_(buyers))):
+            for b in buyers:
+                if b in (l.buyer,l.supplier): links_by_buyer.setdefault(b,[]).append(l)
+    return dict(
+        loc={x.id:x for x in rows(s,Location,Location.id.in_(loc_ids))},
+        req=reqs,
+        cat={x.id:x for x in rows(s,Category,Category.id.in_(cat_ids))} if cat_ids else {},
+        target={x.id:x for x in rows(s,Target,Target.id.in_(tgt_ids))},
+        biz={x.id:x for x in rows(s,Business,Business.id.in_(all_biz))},
+        user={x.id:x for x in rows(s,User,User.id.in_(rev_ids))} if rev_ids else {},
+        stock={x.id:x for x in rows(s,Stock,Stock.id.in_(stk_ids))} if stk_ids else {},
+        links=links_by_buyer,
+        docs=docs_by_offer,
+    )
+
+def _format_offer(s,o,buyer,ctx):
+    loc=ctx['loc'][o.location]
+    r=ctx['req'][o.request]
+    t=ctx['target'][o.target]
     info=view(o)
     if buyer:
         info.pop('stock')
         info['managed']=bool(o.stock)
-        if get(s,Incident,o.request).state not in ACTIVE:
+        if r.state not in ACTIVE:
             info['ranking']={'excluded':['request no longer sourcing']}
+        elif 'score' in info['ranking']:
+            reasons=blockers(s,r,o,ctx)
+            if o.assessment.get('rules')!=ctx['cat'][r.category].version: reasons.append('rule update pending')
+            if reasons: info['ranking']={'excluded':reasons}
     else: info.pop('ranking')
-    return dict(**info,actionable=get(s,Incident,o.request).state in ACTIVE and get(s,Target,o.target).state!='revoked',source=get(s,Business,o.supplier).name,pickup=view(loc) if loc.visible or o.supplier==get(s,Incident,o.request).business else None,
-        files=docs(s,o,o.version),reviewer_name=get(s,User,o.reviewer).name if o.reviewer else None)
+    if min(o.expires,o.confirmation)<=now() and o.availability in ('available','unconfirmed'): info['availability']='expired'
+    files=[view(d) for d in ctx['docs'].get(o.id,[]) if d.version==o.version]
+    return dict(**info,actionable=r.state in ACTIVE and t.state!='revoked',source=ctx['biz'][o.supplier].name,
+        pickup=view(loc) if loc.visible or o.supplier==r.business else None,
+        files=files,reviewer_name=ctx['user'][o.reviewer].name if o.reviewer else None)
+
+def offer_views(s,offers,buyer=True):
+    items=list(offers)
+    if not items: return []
+    ctx=_load_offer_ctx(s,items,buyer)
+    return [_format_offer(s,o,buyer,ctx) for o in items]
+
+def offer_view(s,o,buyer=True):
+    return offer_views(s,[o],buyer)[0]
 
 def offers_for(s,r):
-    result=[offer_view(s,o) for o in rows(s,Offer,Offer.request==r.id)]
+    result=offer_views(s,rows(s,Offer,Offer.request==r.id).all())
     return sorted(result,key=lambda x:({'on time':0,'unknown':1,'expected late':2}.get(x['ranking'].get('deadline'),3),-(x['ranking'].get('score') or 0)))
 
 @api.get('/breakdowns/{id}')
@@ -147,16 +206,31 @@ def progress(id:int,action:Literal['escalate','resume','cancel','close','stop'],
         advance(a.s,r,True,a.uid)
     a.event('Request · '+action,r,id,p.model_dump())
 
-def incoming(a,t):
-    r=get(a.s,Incident,t.request)
-    allowed=('category','manufacturer','number','quantity','conditions','specs','exact','alternatives','preference','constraints','notes','urgency','deadline')
-    return dict(**view(t),confirmation_minutes=r.policy['confirmation'],buyer=get(a.s,Business,r.business).name,request_state=r.state,respond_by=t.deadline,
-        requirement={k:r.details[k] for k in allowed},files=docs(a.s,r,t.version),offers=[offer_view(a.s,o,False) for o in rows(a.s,Offer,Offer.target==t.id)])
-
 @api.get('/sourcing-targets')
 def targets(a=Auth):
     a.need('stock','sell','manage')
-    return [incoming(a,t) for t in rows(a.s,Target,Target.supplier==a.bid,Target.state!='revoked').order_by(Target.id.desc())]
+    ts=rows(a.s,Target,Target.supplier==a.bid,Target.state!='revoked').order_by(Target.id.desc()).all()
+    if not ts: return []
+    reqs={r.id:r for r in rows(a.s,Incident,Incident.id.in_({t.request for t in ts}))}
+    buyers={r.business for r in reqs.values()}
+    links_by_buyer={}
+    for l in rows(a.s,Link,or_(Link.buyer.in_(buyers),Link.supplier.in_(buyers))):
+        for b in buyers:
+            if b in (l.buyer,l.supplier): links_by_buyer.setdefault(b,[]).append(l)
+    biz_map={b.id:b for b in rows(a.s,Business,Business.id.in_(buyers|{a.bid}))}
+    visible_ts=[t for t in ts if live_access(a.s,reqs[t.request],t,links_by_buyer.get(reqs[t.request].business,[]),biz_map.get(t.supplier))]
+    if not visible_ts: return []
+    rdocs={}
+    for d in rows(a.s,Document,Document.entity==Incident.__tablename__,Document.ref.in_({t.request for t in visible_ts})):
+        rdocs.setdefault((d.ref,d.version),[]).append(view(d))
+    all_offers=rows(a.s,Offer,Offer.target.in_([t.id for t in visible_ts])).all()
+    ov_map={}
+    for o,ov in zip(all_offers,offer_views(a.s,all_offers,False)):
+        ov_map.setdefault(o.target,[]).append(ov)
+    allowed=('category','manufacturer','number','quantity','conditions','specs','exact','alternatives','preference','constraints','notes','urgency','deadline')
+    return [dict(**view(t),confirmation_minutes=reqs[t.request].policy['confirmation'],buyer=biz_map[reqs[t.request].business].name,
+        request_state=reqs[t.request].state,respond_by=t.deadline,requirement={k:reqs[t.request].details[k] for k in allowed},
+        files=rdocs.get((t.request,t.version),[]),offers=ov_map.get(t.id,[])) for t in visible_ts]
 
 @api.post('/sourcing-targets/{id}/{action}')
 def respond(id:int,action:Literal['review','decline'],p:Reason,a=Auth):
@@ -164,6 +238,7 @@ def respond(id:int,action:Literal['review','decline'],p:Reason,a=Auth):
     t=get(a.s,Target,id)
     r=get(a.s,Incident,t.request,True)
     t=get(a.s,Target,id,True)
+    require(live_access(a.s,r,t))
     require(t.supplier==a.bid and r.state in ACTIVE and t.state in ('sent','reviewed') and t.deadline>now())
     t.state='reviewed' if action=='review' else 'declined'
     t.reason=p.reason
@@ -196,6 +271,7 @@ def submit(p:Proposal,id:int=0,a=Auth):
     t=get(s,Target,p.target)
     r=get(s,Incident,t.request,True)
     t=get(s,Target,p.target,True)
+    require(live_access(a.s,r,t))
     require(t.supplier==a.bid and r.state in ACTIVE and r.version==t.version and t.state in ('sent','reviewed','responded') and t.deadline>now(),'Response window closed',409)
     require(get(s,Business,r.business).state=='verified')
     require(not get(s,Category,p.category).archived)
@@ -205,6 +281,10 @@ def submit(p:Proposal,id:int=0,a=Auth):
     if p.arrangement=='loan': require(t.pool=='peer')
     if p.price is not None: require(p.currency,'Currency required')
     if p.arrangement=='purchase': require(p.price is not None,'Enter a unit price')
+    if t.pool=='local':
+        source=loc(a,p.location)
+        km=distance(get(s,Location,r.location),source)
+        require(source.visible and km is not None and km<=r.details['radius'],'Choose a shared pickup location within the request radius')
     if p.stock:
         x=a.own(Stock,p.stock,True)
         part=a.own(Part,x.part)
@@ -234,7 +314,13 @@ def submit(p:Proposal,id:int=0,a=Auth):
 @api.get('/offers')
 def my_offers(a=Auth):
     a.need('sell','stock')
-    return [dict(**offer_view(a.s,o,False),selection=(b.state if (b:=rows(a.s,Reservation,Reservation.offer==o.id).order_by(Reservation.id.desc()).first()) else None),request_state=get(a.s,Incident,o.request).state) for o in rows(a.s,Offer,Offer.supplier==a.bid).order_by(Offer.id.desc())]
+    items=rows(a.s,Offer,Offer.supplier==a.bid).order_by(Offer.id.desc()).all()
+    if not items: return []
+    res_map={}
+    for b in rows(a.s,Reservation,Reservation.offer.in_([o.id for o in items])).order_by(Reservation.id.desc()):
+        res_map.setdefault(b.offer,b.state)
+    req_states={r.id:r.state for r in rows(a.s,Incident,Incident.id.in_({o.request for o in items}))}
+    return [dict(**ov,selection=res_map.get(o.id),request_state=req_states[o.request]) for o,ov in zip(items,offer_views(a.s,items,False))]
 
 @api.get('/rankings/{id}')
 def rankings(id:int,a=Auth):
@@ -244,7 +330,10 @@ def rankings(id:int,a=Auth):
 @api.get('/assessments')
 def assessments(a=Auth):
     a.need('review','buy')
-    return [dict(**offer_view(a.s,o),requirement=r.details) for o,r in a.s.query(Offer,Incident).join(Incident).filter(Incident.business==a.bid)]
+    pairs=a.s.query(Offer,Incident).join(Incident).filter(Incident.business==a.bid).all()
+    if not pairs: return []
+    ovs=offer_views(a.s,[o for o,_ in pairs])
+    return [dict(**ov,requirement=r.details) for (_,r),ov in zip(pairs,ovs)]
 
 @api.get('/offers/{id}/history')
 def history(id:int,a=Auth):
@@ -255,6 +344,7 @@ def history(id:int,a=Auth):
 
 class Decision(Reason,Files):
     version:int
+    rules:int|None=None
 
 @api.post('/approvals/{id}/{action}')
 @api.post('/offers/{id}/{action}')
@@ -262,28 +352,33 @@ def decide(id:int,action:Literal['approve','reject','review','evidence','inspect
     s=a.s
     r=get(s,Incident,get(s,Offer,id).request,True)
     o=get(s,Offer,id,True)
-    require(r.state in ACTIVE and o.version==p.version and get(s,Target,o.target).version==r.version,'Offer changed or request inactive',409)
-    assess(s,r,o)
     if action in ('withdraw','unavailable'):
         a.need('sell','stock')
         require(o.supplier==a.bid)
-        o.availability='withdrawn' if action=='withdraw' else 'unavailable'
     else:
         require(r.business==a.bid)
-        if action in ('approve','reject'):
-            a.need('review')
-            require(o.technical=='review required' and not blockers_except_review(o),'Only reviewable candidates can be decided')
-            o.technical='eligible' if action=='approve' else 'rejected'
-            o.reviewer=a.uid
-            o.decision=p.reason
+        if action in ('approve','reject'): a.need('review')
         elif action=='inspect':
             a.need('review','stock')
             require(a.bid!=o.supplier,'Self-inspection is not independent')
-            o.evidence='independently inspected'
-            bind(a,p.files,o,o.version)
-        else:
-            a.need('buy','maintain')
-            if action=='review': require(o.technical=='review required')
+        else: a.need('buy','maintain')
+    require(r.state in ACTIVE and o.version==p.version and get(s,Target,o.target).version==r.version,'Offer changed or request inactive',409)
+    prior_rules=o.assessment.get('rules')
+    assess(s,r,o)
+    if action in ('withdraw','unavailable'):
+        require(o.availability not in ('withdrawn','expired'),'Offer is no longer active',409)
+        o.availability='withdrawn' if action=='withdraw' else 'unavailable'
+    elif action in ('approve','reject'):
+        require(prior_rules==o.assessment['rules'] and p.rules==o.assessment['rules'],'Review the current rules before deciding',409)
+        require(o.technical=='review required' and not blockers_except_review(o),'Only reviewable candidates can be decided')
+        o.technical='eligible' if action=='approve' else 'rejected'
+        o.reviewer=a.uid
+        o.decision=p.reason
+    elif action=='inspect':
+        o.evidence='independently inspected'
+        bind(a,p.files,o,o.version)
+    else:
+        if action=='review': require(o.technical=='review required')
     snapshot(s,o.supplier,a.uid,o)
     notify(s,r,o.supplier,a.uid,'Offer · '+action,o,dict(reason=p.reason,version=o.version))
     refresh(s,r)

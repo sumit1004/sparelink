@@ -31,10 +31,10 @@ class Profile(Input):
     name:Name
     country:Name
     city:Name
-    contact:EmailStr
-    phone:Name
+    contact:EmailStr|Literal['']=''
+    phone:str=Field('',max_length=160)
     kind:Literal['factory','both','supplier','dealer']
-    industry:Name
+    industry:str=Field('',max_length=160)
     categories:list[int]=[]
     description:str=''
     hours:str=''
@@ -48,12 +48,19 @@ class Profile(Input):
     urgency:dict[str,int]={}
     review_all:bool=False
     submit:bool=False
+    onboarding_step:int=Field(0,ge=0,le=7)
+    onboarding_completed:int=Field(0,ge=0,le=8)
+
+def business_view(s,b):
+    locations_count=rows(s,Location,Location.business==b.id,Location.archived==False).count()
+    files=[view(d) for d in rows(s,Document,Document.entity==Business.__tablename__,Document.ref==b.id)]
+    return dict(**view(b),categories=[r.category for r in rows(s,Specialty,Specialty.business==b.id)],
+        files=files,locations_count=locations_count,policy=policy(s,b),platform=policy(s))
 
 @api.get('/businesses/current')
 def business(a=Auth):
     a.need(verified=False)
-    return dict(**view(a.biz),categories=[r.category for r in rows(a.s,Specialty,Specialty.business==a.bid)],
-        policy=policy(a.s,a.biz),platform=policy(a.s))
+    return business_view(a.s,a.biz)
 
 @api.post('/businesses/current')
 def update_business(p:Profile,a=Auth):
@@ -62,23 +69,47 @@ def update_business(p:Profile,a=Auth):
     require(p.timezone in available_timezones(),'Invalid time zone')
     if p.urgency: Policy(urgency=p.urgency).validate_rules()
     require(set(p.pools)&set(policy(a.s)['order']),'Select an enabled sourcing pool')
+    if p.submit or b.state=='verified':
+        require(p.contact and p.phone.strip() and p.industry.strip(),'Complete contact and industry details before submitting')
+    prev_state=b.state
     changed=any(getattr(b,k)!=getattr(p,k) for k in ('name','kind','country','city'))
     if b.state=='verified' and changed: b.state='draft'
     for k in ('name','kind','country','city'): setattr(b,k,getattr(p,k))
+    prev_profile=dict(b.profile) if isinstance(b.profile,dict) else {}
+    prev_completed=int(prev_profile.get('onboarding_completed',0))
+    prev_cycle=int(prev_profile.get('submission_cycle',0))
     b.policies=p.model_dump(include={'pools','urgency','review_all'})
-    b.profile=p.model_dump(exclude={'name','country','city','kind','pools','urgency','review_all','categories','submit'})
+    profile=p.model_dump(exclude={'name','country','city','kind','pools','urgency','review_all','categories','submit'})
+    if profile.get('contact'): profile['contact']=profile['contact'].lower()
+    for k in ('contact','phone','industry'):
+        if not profile.get(k) and prev_profile.get(k) and not p.submit:
+            profile[k]=prev_profile[k]
+    profile['onboarding_completed']=max(prev_completed,p.onboarding_completed,8 if p.submit else 0)
+    profile['submission_cycle']=prev_cycle
     rows(a.s,Specialty,Specialty.business==a.bid).delete()
     for c in set(p.categories):
         require(not get(a.s,Category,c).archived)
         add(a.s,Specialty(business=a.bid,category=c))
+    newly_submitted=False
     if p.submit:
         require(rows(a.s,Location,Location.business==a.bid,Location.archived==False).first(),'Add a business location first')
+        newly_submitted=prev_state!='submitted'
         b.state='submitted'
-        b.submitted=now()
+        if newly_submitted:
+            b.submitted=now()
+            profile['submission_cycle']=prev_cycle+1
+    b.profile=profile
     if changed:
         a.member.roles=['factory_admin','supplier_admin'] if p.kind=='both' else ['factory_admin'] if p.kind=='factory' else ['supplier_admin']
     snapshot(a.s,a.bid,a.uid,b)
-    a.event('Verification submitted' if p.submit else 'Profile updated',b)
+    if newly_submitted:
+        cycle=profile['submission_cycle']
+        a.event('Verification submitted',b,info={'submission_cycle':cycle,'skip_email':True},notify=True)
+        if mail():
+            job(a.s,'onboarding_mail',b.id,f'onboarding_submitted:{b.id}:{cycle}',{'user':a.uid,'email':a.user.email,'business':b.name,'cycle':cycle})
+    else:
+        a.event('Profile updated',b,notify=False)
+    return dict(**business_view(a.s,b),message='Business submitted for administrator verification' if p.submit else 'Onboarding progress saved')
 
 class Address(Input):
     name:Name
@@ -98,7 +129,7 @@ def location(p:Address,id:int=0,a=Auth):
     require((p.lat is None)==(p.lon is None),'Confirm both coordinates')
     obj=a.own(Location,id,True) if id else add(a.s,Location(business=a.bid,**p.model_dump()))
     for k,v in p.model_dump().items(): setattr(obj,k,v)
-    a.event('Location saved',obj)
+    a.event('Location saved',obj,notify=a.biz.state=='verified')
     return obj
 
 @api.post('/locations/{id}/archive')
@@ -106,8 +137,9 @@ def archive_location(id:int,a=Auth):
     a.need('manage',verified=False)
     obj=a.own(Location,id,True)
     require(not any(rows(a.s,t,t.location==id,t.archived==False).first() for t in (Machine,Stock)),'Move active machines and inventory first')
+    require(not rows(a.s,Offer,Offer.location==id,Offer.availability.in_(['available','unconfirmed'])).first(),'Withdraw outstanding offers at this location first')
     obj.archived=True
-    a.event('Location archived',obj)
+    a.event('Location archived',obj,notify=a.biz.state=='verified')
 
 def distance(x,y):
     if x.lat is None or y.lat is None: return None
@@ -122,9 +154,14 @@ def provider_auth(service):
 def geocode(address:str,a=Auth):
     a.need('manage',verified=False)
     require(env('GEOCODER_URL'),'Geocoder not configured',503)
-    r=httpx.get(env('GEOCODER_URL'),params=dict(q=address,format='json',limit=5),headers={'User-Agent':'SpareLink/1.0',**provider_auth('GEOCODER')})
-    r.raise_for_status()
-    return [dict(name=x['display_name'],lat=float(x['lat']),lon=float(x['lon'])) for x in r.json()]
+    try:
+        r=httpx.get(env('GEOCODER_URL'),params=dict(q=address,format='json',limit=5),headers={'User-Agent':'SpareLink/1.0',**provider_auth('GEOCODER')},timeout=8,follow_redirects=False)
+        r.raise_for_status()
+        result=[dict(name=x['display_name'],lat=float(x['lat']),lon=float(x['lon'])) for x in r.json()]
+        if not all(abs(x['lat'])<=90 and abs(x['lon'])<=180 for x in result): raise ValueError()
+        return result
+    except (httpx.HTTPError,ValueError,TypeError,KeyError):
+        raise HTTPException(502,'Geocoding unavailable. Confirm coordinates manually.')
 
 @api.get('/memberships')
 def team(a=Auth):
@@ -186,15 +223,23 @@ def linked(s,bid):
 @api.get('/network')
 def network(origin:int=0,radius:float=0,category:int=0,a=Auth):
     a.need('network','manage')
+    require(0<=radius<=20000 and (not radius or origin),'Choose an origin for a radius search')
     start=a.own(Location,origin) if origin else None
+    if radius: require(start.lat is not None,'Origin coordinates unavailable')
     links=linked(a.s,a.bid).all()
+    candidates=[b for b in rows(a.s,Business,Business.id!=a.bid,Business.state=='verified') if any(b.id in (l.buyer,l.supplier) for l in links) or b.profile.get('discoverable')]
+    if not candidates: return []
+    bids=[b.id for b in candidates]
+    cats_map={bid:[] for bid in bids}
+    for sc in rows(a.s,Specialty,Specialty.business.in_(bids)): cats_map[sc.business].append(sc.category)
+    locs_map={bid:[] for bid in bids}
+    for loc_row in rows(a.s,Location,Location.business.in_(bids),Location.visible==True,Location.archived==False): locs_map[loc_row.business].append(loc_row)
     result=[]
-    for b in rows(a.s,Business,Business.id!=a.bid,Business.state=='verified'):
+    for b in candidates:
         rel=[l for l in links if b.id in (l.buyer,l.supplier)]
-        if not (rel or b.profile.get('discoverable')): continue
-        cats=[x.category for x in rows(a.s,Specialty,Specialty.business==b.id)]
+        cats=cats_map[b.id]
         if category and category not in cats: continue
-        points=[dict(**view(x),km=distance(start,x) if start else None) for x in rows(a.s,Location,Location.business==b.id,Location.visible==True,Location.archived==False)]
+        points=[dict(**view(x),km=distance(start,x) if start else None) for x in locs_map[b.id]]
         if radius and not any(x['km'] is not None and x['km']<=radius for x in points): continue
         result.append(dict(**view(b,'id','name','kind','city','country'),categories=cats,locations=points,links=rel,
             profile={k:b.profile.get(k) for k in ('description','hours','delivery','certifications','peers','industry')}))
@@ -208,11 +253,16 @@ def route(origin:int,destination:int,a=Auth):
     b=get(a.s,Business,y.business)
     require(y.visible and not y.archived and b.state=='verified' and b.profile.get('discoverable') and distance(x,y)!=None)
     require(env('ROUTER_URL'),'Routing unavailable',503)
-    r=httpx.get(env('ROUTER_URL').rstrip('/')+f'/{x.lon},{x.lat};{y.lon},{y.lat}',params={'overview':'false'},headers=provider_auth('ROUTER'))
-    r.raise_for_status()
-    data=r.json().get('routes',[])
-    require(data,'No route available')
-    return dict(minutes=round(data[0]['duration']/60),km=round(data[0]['distance']/1000,1))
+    try:
+        r=httpx.get(env('ROUTER_URL').rstrip('/')+f'/{x.lon},{x.lat};{y.lon},{y.lat}',params={'overview':'false'},headers=provider_auth('ROUTER'),timeout=8,follow_redirects=False)
+        r.raise_for_status()
+        data=r.json().get('routes',[])
+        require(data,'No route available')
+        duration,km=float(data[0]['duration']),float(data[0]['distance'])/1000
+        if min(duration,km)<0 or not math.isfinite(duration+km): raise ValueError()
+        return dict(minutes=round(duration/60),km=round(km,1))
+    except (httpx.HTTPError,ValueError,TypeError,AttributeError,KeyError):
+        raise HTTPException(502,'Travel estimates unavailable from the routing provider.')
 
 @api.post('/network/{id}/invite')
 def request_link(id:int,kind:Literal['peer','vendor'],a=Auth):

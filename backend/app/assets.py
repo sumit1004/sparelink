@@ -3,15 +3,29 @@ from fastapi import UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 import json, csv, io, boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
 from .business import *
+
+_s3_client=None
+def _s3():
+    global _s3_client
+    if _s3_client is None:
+        _s3_client=boto3.client('s3',endpoint_url=env('S3_ENDPOINT') or None,config=Config(connect_timeout=5,read_timeout=20,retries={'max_attempts':2}))
+    return _s3_client
 
 def storage(key,mode,body=None):
     if env('S3_BUCKET'):
-        client=boto3.client('s3',endpoint_url=env('S3_ENDPOINT') or None)
+        client=_s3()
         args=dict(Bucket=env('S3_BUCKET'),Key=key)
-        if mode=='get': return client.get_object(**args)['Body']
-        if mode=='put': return client.put_object(**args,Body=body)
-        return client.delete_object(**args)
+        try:
+            if mode=='get': return client.get_object(**args)['Body']
+            if mode=='put': return client.put_object(**args,Body=body)
+            return client.delete_object(**args)
+        except ClientError as exc:
+            if mode=='get' and exc.response.get('Error',{}).get('Code') in ('NoSuchKey','404','NotFound'):
+                raise FileNotFoundError(key) from None
+            raise
     path=Path(env('STORAGE_PATH','private'))/key
     if mode=='get': return path.open('rb')
     if mode=='put':
@@ -45,10 +59,32 @@ def docs(s,obj,version=None):
     if version: q=q.filter(Document.version==version)
     return [view(d) for d in q]
 
+def docs_map(s,model,refs,version=None):
+    ids=list({i for i in refs if i})
+    out={i:[] for i in ids}
+    if not ids: return out
+    q=rows(s,Document,Document.entity==model.__tablename__,Document.ref.in_(ids))
+    if version: q=q.filter(Document.version==version)
+    for d in q: out.setdefault(d.ref,[]).append(view(d))
+    return out
+
+def live_access(s,r,t,links=None,supplier_biz=None):
+    if t.state=='revoked' or r.version!=t.version: return False
+    if r.business==t.supplier: return True
+    all_links=links if links is not None else linked(s,r.business).all()
+    rel=[x for x in all_links if t.supplier in (x.buyer,x.supplier)]
+    if any(x.state=='blocked' for x in rel): return False
+    if t.pool=='local': return True
+    approved=[x for x in rel if x.buyer==r.business and x.state=='approved']
+    if t.pool=='approved': return any(x.kind=='vendor' for x in approved)
+    sup=supplier_biz or get(s,Business,t.supplier)
+    return (t.pool=='peer' and r.details['peer_authorized'] and
+        sup.profile.get('peers') and any(x.kind=='peer' and x.share for x in approved))
+
 def target_access(a,t):
     a.need()
     r=get(a.s,Incident,t.request)
-    require(a.bid==r.business or (a.bid==t.supplier and t.state!='revoked' and a.permissions.intersection({'sell','stock','manage'})))
+    require(a.bid==r.business or (a.bid==t.supplier and live_access(a.s,r,t) and a.permissions.intersection({'sell','stock','manage'})))
     return r
 
 def reservation_access(a,r):
@@ -79,7 +115,8 @@ def download(id:int,a=Auth):
     else:
         a.need()
         require(a.bid==d.business)
-    stream=storage(d.path,'get')
+    try: stream=storage(d.path,'get')
+    except FileNotFoundError: raise HTTPException(404,'Attachment file unavailable')
     def chunks():
         try:
             while part:=stream.read(65536): yield part
@@ -93,7 +130,7 @@ class Files(Input):
 def documents(p:Files,a=Auth):
     a.need('manage',verified=False)
     bind(a,p.files,a.biz)
-    a.event('Business documents attached',a.biz)
+    a.event('Business documents attached',a.biz,notify=a.biz.state=='verified')
 
 class Equipment(Files):
     name:Name
@@ -209,6 +246,7 @@ def inventory_import(file:UploadFile,a=Auth):
             require(i<=5001,'Limit imports to 5000 rows')
             try:
                 with a.s.begin_nested():
+                    if None in line: raise ValueError('Unexpected extra columns')
                     line['specs']=json.loads(line.get('specs') or '{}')
                     p=Item(**{k:v for k,v in line.items() if v!='' and k!='files' and k})
                     record_item(a,p)
@@ -220,14 +258,16 @@ def inventory_import(file:UploadFile,a=Auth):
     require(count or errors,'Include a header and at least one row')
     return add(a.s,Import(business=a.bid,actor=a.uid,count=count,errors=errors))
 
-def listing(s,x):
-    return dict(**view(x),**view(get(s,Part,x.part),'category','manufacturer','number','specs'),available=x.quantity-x.reserved,
+def listing(s,x,part=None):
+    p=part or get(s,Part,x.part)
+    return dict(**view(x),**view(p,'category','manufacturer','number','specs'),available=x.quantity-x.reserved,
         status='unavailable' if x.quantity<=x.reserved else 'confirmed' if x.confirmed else 'unconfirmed')
 
 @api.get('/inventory')
 def inventory(a=Auth):
     a.need('stock','buy','maintain','sell','review')
-    return [listing(a.s,x) for x in rows(a.s,Stock,Stock.business==a.bid,Stock.archived==False)]
+    items=a.s.query(Stock,Part).join(Part,Stock.part==Part.id).filter(Stock.business==a.bid,Stock.archived==False).all()
+    return [listing(a.s,x,p) for x,p in items]
 
 @api.get('/inventory/{id}')
 def stock(id:int,a=Auth):

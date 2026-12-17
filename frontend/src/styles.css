@@ -103,6 +103,8 @@ aside nav a.active{background:var(--blue)}
 .area main{width:min(93%,1450px);margin:32px auto 90px}
 .area main>.actions,.panel>.actions,.panel>form,.panel>button,.panel>details{margin-block:14px}
 .panel,.table,details,dialog{background:white;border:1px solid var(--border);border-radius:13px;padding:22px;box-shadow:var(--shadow);min-width:0;overflow-wrap:anywhere;margin:16px 0}
+.panel{overflow-x:clip}
+.recharts-responsive-container{max-width:100%;overflow:hidden}
 .panel .table,details .table{box-shadow:none;border:none;border-radius:0;padding:0}
 .panel h2:first-child,.panel h3:first-child{margin-top:0}
 .metrics{grid-template-columns:repeat(auto-fit,minmax(min(188px,100%),1fr));margin:24px 0}
@@ -143,8 +145,12 @@ fieldset label{display:inline-flex;align-items:center;margin-right:16px}
 .control button{margin-left:-50px}
 .control input[type=password]{padding-right:44px}
 .stepsBar{gap:8px;flex-wrap:wrap;margin:20px 0;font-size:.88rem;color:var(--muted)}
-.stepsBar span{padding:7px 10px;border-bottom:2px solid var(--border)}
-.stepsBar span.active{border-color:var(--blue);color:var(--blue);font-weight:600}
+.stepsBar span,.stepsBar button{padding:7px 10px;border:0;border-bottom:2px solid var(--border);border-radius:0;background:none;color:var(--muted);font-weight:550}
+.stepsBar button:hover{background:#f3f7ff;color:var(--navy);border-bottom-color:#96b1d7}
+.stepsBar button.done{color:var(--navy);border-bottom-color:#93c5fd}
+.stepsBar span.active,.stepsBar button.active{border-bottom-color:var(--blue);color:var(--blue);font-weight:600}
+.stepsBar button.locked{opacity:.58;cursor:not-allowed}
+.stepsBar button.locked:hover{background:none;color:var(--muted);border-bottom-color:var(--border)}
 dialog{width:min(760px,94%);margin:auto;max-height:90dvh;color:var(--navy);padding:28px}
 dialog h2{margin:0}
 dialog::backdrop{background:#0f172a85;backdrop-filter:blur(3px)}

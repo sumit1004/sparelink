@@ -1,4 +1,13 @@
 import os, secrets, hmac
+from pathlib import Path
+from dotenv import load_dotenv
+from sqlalchemy.engine import make_url
+from urllib.parse import urlsplit
+
+ROOT=Path(__file__).resolve().parents[1]
+if os.getenv('SPARELINK_MODE') not in ('audit','docker'):
+    load_dotenv(ROOT/'.env',interpolate=False,override=False)
+    load_dotenv(ROOT.parent/'.env',interpolate=False,override=False)
 from datetime import datetime, timezone
 from sqlalchemy import create_engine, URL
 from sqlalchemy.orm import sessionmaker
@@ -9,13 +18,33 @@ def env(key,default=''):
     return os.getenv(key) or default
 
 SECRET=env('SESSION_SECRET')
-ORIGIN=env('APP_URL','http://localhost:8080').rstrip('/')
-ORIGINS=env('ALLOWED_ORIGINS',ORIGIN).split(',')
+ORIGIN=env('APP_URL','http://localhost:5173').rstrip('/')
+ORIGINS=[s.strip().rstrip('/') for s in env('ALLOWED_ORIGINS',ORIGIN).split(',')]
+if len(SECRET)<32: raise RuntimeError('Set a stable SESSION_SECRET of at least 32 characters')
+if ORIGIN not in ORIGINS or any(urlsplit(s).scheme not in ('http','https') or not urlsplit(s).hostname or urlsplit(s).path for s in ORIGINS):
+    raise RuntimeError('ALLOWED_ORIGINS must include APP_URL and contain exact HTTP(S) origins')
+if env('ENVIRONMENT')=='production' and any(not x.startswith('https://') for x in ORIGINS):
+    raise RuntimeError('Production origins require HTTPS')
+os.environ.setdefault('STORAGE_PATH',str(ROOT/'private'))
 SECURE=ORIGIN.startswith('https:')
-REDIS=env('REDIS_URL','redis://localhost/0')
-bus=Redis.from_url(REDIS,socket_connect_timeout=3,socket_timeout=4)
-url=env('DATABASE_URL') or URL.create('mysql+pymysql',username=env('MYSQL_USER'),password=env('MYSQL_PASSWORD'),host=env('MYSQL_HOST','mysql'),database=env('MYSQL_DATABASE'),query={'charset':'utf8mb4'})
-engine=create_engine(url,pool_pre_ping=True,pool_recycle=900,isolation_level='READ COMMITTED',hide_parameters=True)
+REDIS=env('REDIS_URL','redis://127.0.0.1:6380/0' if os.name=='nt' else 'redis://localhost/0')
+bus=Redis.from_url(REDIS,socket_connect_timeout=3,socket_timeout=4,protocol=2)
+def database_url():
+    raw=env('DATABASE_URL')
+    if raw:
+        try:
+            url=make_url(raw)
+            if raw.count('@')>1 or url.drivername!='mysql+pymysql' or not all((url.database,url.host,url.username,url.password)):
+                raise ValueError()
+            return url
+        except Exception:
+            raise RuntimeError('Invalid DATABASE_URL. Clear it and set MYSQL_* separately, or supply a single encoded mysql+pymysql URL.') from None
+    if not all(env(k) for k in ('MYSQL_DATABASE','MYSQL_USER','MYSQL_PASSWORD')):
+        raise RuntimeError('Set MYSQL_DATABASE, MYSQL_USER and MYSQL_PASSWORD in backend/.env or the environment')
+    return URL.create('mysql+pymysql',username=env('MYSQL_USER'),password=env('MYSQL_PASSWORD'),
+        host=env('MYSQL_HOST','127.0.0.1'),port=int(env('MYSQL_PORT','3306')),database=env('MYSQL_DATABASE'),query={'charset':'utf8mb4'})
+url=database_url()
+engine=create_engine(url,pool_size=20,max_overflow=30,pool_timeout=30,pool_pre_ping=True,pool_recycle=900,isolation_level='READ COMMITTED',hide_parameters=True)
 Session=sessionmaker(engine,expire_on_commit=False,autoflush=True)
 
 def now():

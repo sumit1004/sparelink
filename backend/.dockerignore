@@ -4,3 +4,9 @@ __pycache__
 private
 *.pyc
 celerybeat*
+.audit-*
+.native.lock
+.native.*.log
+audit_*.py
+.env.*
+test_*.py

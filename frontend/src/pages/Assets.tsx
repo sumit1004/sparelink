@@ -1,8 +1,7 @@
-import {useState,useEffect,useRef} from 'react'
+import {useState,lazy,Suspense} from 'react'
 import {Link,useLocation,useNavigate} from 'react-router-dom'
-import L from 'leaflet'
-import 'leaflet/dist/leaflet.css'
 import {useData,fields,Form,PageState,Table,act,Show,opts,display,Facts,Files,useMe,call,Empty,cache,toast} from '../ui'
+const LazyGeo=lazy(()=>import('../components/GeoMap'))
 export const identity='category manufacturer number specs:json'
 export const conditions=['new','used','refurbished']
 export function RulesHelp({cats}:any){
@@ -45,20 +44,11 @@ export function Assets({type,id}:any){
  <h2>Breakdown history</h2><Table rows={r.history} cols="title occurred state restored minutes" actions={(x:any)=><Link to={'/app/factory/breakdowns/'+x.id}>Open</Link>}/></>}</>
 }
 export function Geo({points}:any){
- const ref=useRef<HTMLDivElement>(null),me=useMe()
+ const me=useMe()
  const values=points.filter((x:any)=>x?.lat!=null&&x.lon!=null)
- useEffect(()=>{
-  if(!ref.current||!values.length||!me.tiles)return
-  const map=L.map(ref.current)
-  L.tileLayer(me.tiles,{attribution:me.credit}).addTo(map)
-  const marks=values.map((p:any)=>{
-   const el=document.createElement('span');el.textContent=p.name+' · '+p.address+(p.km!=null?' · '+p.km+' km':'')
-   return L.circleMarker([Number(p.lat),Number(p.lon)],{radius:8,color:p.business===me.workspace?'#16a34a':'#2563eb',fillOpacity:.8}).bindPopup(el).addTo(map)
-  })
-  map.fitBounds(L.featureGroup(marks).getBounds(),{padding:[30,30],maxZoom:15})
-  return ()=>{map.remove()}
- },[JSON.stringify(values),me.tiles])
- return !values.length?<Empty text="No confirmed coordinates available."/>:!me.tiles?<p>Map provider unavailable. Use the address list.</p>:<div className="map" ref={ref}/>
+ if(!values.length)return <Empty text="No confirmed coordinates available."/>
+ if(!me.tiles)return <p>Map provider unavailable. Use the address list.</p>
+ return <Suspense fallback={<div className="skeleton">Loading map…</div>}><LazyGeo points={points}/></Suspense>
 }
 export function Directory(){
  const [filter,set]=useState<any>({}),[tab,choose]=useState('discover'),[map,toggle]=useState(false)

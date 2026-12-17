@@ -1,6 +1,6 @@
 import {useState} from 'react'
 import {Link,useNavigate} from 'react-router-dom'
-import {fields,Form,Table,PageState,useData,useMe,Files,Facts,Show,opts,call,act,display,label,csv,Empty} from '../ui'
+import {fields,Form,Table,PageState,useData,useMe,Files,Facts,Show,opts,call,act,display,label,csv,toast,Empty} from '../ui'
 import {identity,RulesHelp,conditions,Geo} from './Assets'
 import {Messages,Timeline} from './Workspace'
 const base='/app/factory/breakdowns'
@@ -15,7 +15,7 @@ export function Breakdowns(){
  <div className="panel"><Form schema={fields('search? state? urgency? machine? location? start?:date end?:date sort',{state:states,urgency:Object.keys(b.data?.policy.urgency||{}),machine:opts(m.data),location:opts(l.data),sort:['-created','created','deadline','-deadline','title','urgency','state','severity','owner']})} initial={filters} submit="Search" onDone={(v:any)=>{set(v);go(1)}}/></div>
  <PageState q={q}/>{q.data&&<><Table server rows={q.data.items} cols="id title machine location owner deadline urgency state eligible" actions={(r:any)=><Link to={base+'/'+r.id}>Open</Link>}/>
  <div className="actions"><button disabled={page===1} onClick={()=>go(page-1)}>Previous</button>Page {page} · {q.data.count} records<button disabled={page*20>=q.data.count} onClick={()=>go(page+1)}>Next</button>
- <button disabled={!q.data.count} onClick={async()=>csv((await call(path+'&export=true')).items)}>Export results</button></div></>}</>
+ <button disabled={!q.data.count} onClick={async()=>{try{csv((await call(path+'&export=true')).items)}catch(e:any){toast(e.message)}}}>Export results</button></div></>}</>
 }
 export function ReportForm({row}:any){
  const nav=useNavigate(),me=useMe(),[key]=useState(()=>crypto.randomUUID())
@@ -45,7 +45,7 @@ function Candidate({o,request}:any){
  <Facts row={o} keys="technical assessment evidence confirmed confirmation availability ranking decision reviewer_name"/>
  <details><summary>Requirements and supplier specifications</summary><Facts row={request||o.requirement}/><h3>Offer</h3><Facts row={o.details}/><Facts row={o} keys="pickup managed"/>{o.pickup&&<Geo points={[o.pickup]}/>}</details>
  <Files files={o.files}/><div className="actions"><Show title="History"><History id={o.id}/></Show>
- {o.actionable&&actions.map(x=><ReasonAction key={x} title={({evidence:'Request evidence',review:'Request review',inspect:'Record independent inspection'} as any)[x]||label(x)} path={'/approvals/'+o.id+'/'+x} extra={{version:o.version}} schema={x==='inspect'?'reason files?:file':'reason'}/>)}
+ {o.actionable&&actions.map(x=><ReasonAction key={x} title={({evidence:'Request evidence',review:'Request review',inspect:'Record independent inspection'} as any)[x]||label(x)} path={'/approvals/'+o.id+'/'+x} extra={{version:o.version,rules:o.assessment.rules}} schema={x==='inspect'?'reason files?:file':'reason'}/>)}
  {ok&&can('buy')&&<ReasonAction title="Reserve" path="/reservations" extra={{offer:o.id,version:o.version}} initial={{quantity:request?.quantity||o.requirement?.quantity}} schema="quantity:number terms:area expires:datetime-local"/>}</div></article>
 }
 function Compare({r}:any){

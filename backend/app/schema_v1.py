@@ -193,7 +193,7 @@ class Target(Base):
     state=status('sent')
     reason=C(Text)
     candidates=data()
-    __table_args__=(Unique('request','version','supplier'),)
+    __table_args__=(Unique('request','version','supplier'),Index('target_supplier_state','supplier','state','id'),)
 
 class Offer(Base):
     __tablename__='supplier_responses'
@@ -222,7 +222,7 @@ class Offer(Base):
     decision=C(Text)
     assessed_version=C(I)
     first_eligible=C(D)
-    __table_args__=(Check('quantity>0'),)
+    __table_args__=(Check('quantity>0'),Index('offer_request_avail','request','availability'),)
 
 class Reservation(Base):
     __tablename__='reservations'
@@ -263,6 +263,7 @@ class Document(Base):
     entity=C(S(40),index=True)
     ref=C(I,index=True)
     version=C(I)
+    __table_args__=(Index('attachment_lookup','entity','ref','version'),)
 
 class Message(Base):
     __tablename__='messages'
@@ -270,6 +271,7 @@ class Message(Base):
     actor=fk('users')
     business=org()
     body=C(Text)
+    __table_args__=(Index('message_target_id','target','id'),)
 
 class Read(Base):
     __tablename__='read_receipts'
@@ -289,7 +291,7 @@ class Event(Base):
     info=data()
     sent=flag()
     notify=flag()
-    __table_args__=(Index('event_outbox','sent','id'),)
+    __table_args__=(Index('event_outbox','sent','id'),Index('event_business_notify','business','notify','id'),Index('event_business_request','business','request','id'),)
 
 class Job(Base):
     __tablename__='scheduled_jobs'

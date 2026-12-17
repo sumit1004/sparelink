@@ -1,17 +1,34 @@
 """MySQL-backed job queue. Beat wakes the dispatcher, Redis carries refresh signals."""
-import smtplib, ssl
-from email.message import EmailMessage
+import logging, smtplib
+from .delivery import email, DeliveryUncertain, failure_label
 from celery import Celery
+from celery.signals import worker_ready
 from .operations import *
 
+logger=logging.getLogger('sparelink.worker')
+
+for name in ('CELERY_BROKER_URL','CELERY_BROKER_READ_URL','CELERY_BROKER_WRITE_URL'):
+    if os.getenv(name) and os.environ[name]!=REDIS:
+        raise RuntimeError(f'{name} conflicts with REDIS_URL. Remove the stale broker override.')
 celery=Celery('sparelink',broker=REDIS)
+# Legacy Windows Redis cannot execute Kombu's TIME + write script on
+# expiring control-queue bindings. Task queues are durable and unaffected.
 celery.conf.update(timezone='UTC',task_ignore_result=True,worker_prefetch_multiplier=1,
+    worker_enable_remote_control=os.name!='nt',
+    broker_transport_options={'global_keyprefix':'sparelink:'},
     beat_schedule={'outbox':{'task':'flush','schedule':2.0},'schedule':{'task':'schedule','schedule':20.0}})
+
+@worker_ready.connect
+def report_ready(**kwargs):
+    bus.set('sparelink:worker-started',now().isoformat(),ex=3600)
+    logger.warning('SpareLink worker ready on Redis API %s',bus.info('server')['redis_version'])
 
 def enqueue_event(s,e):
     if e.notify and e.business:
         for u in rows(s,User,User.suspended==False).join(Membership).filter(Membership.business==e.business,Membership.state=='active'):
             for kind in ('email','push'):
+                if kind=='email' and isinstance(e.info,dict) and e.info.get('skip_email'):
+                    continue
                 if u.preferences.get(kind):
                     job(s,kind,e.id,f'{kind}:{e.id}:{u.id}',{'user':u.id})
     e.sent=True
@@ -25,9 +42,11 @@ def flush():
             bus.publish('events:'+str(e.business or 0),str(e.id))
         pending=[j.id for j in rows(s,Job,Job.state=='queued',Job.due<=now()).order_by(Job.due).limit(100)]
     for id in pending: run.delay(id)
+    bus.setex('sparelink:outbox-heartbeat',45,now().isoformat())
 
 @celery.task(name='schedule')
 def schedule():
+    if not bus.set('sparelink:schedule-lock',token(),nx=True,ex=15): return
     with Session.begin() as s:
         bucket=int(now().replace(tzinfo=timezone.utc).timestamp())//20
         for r in rows(s,Incident,Incident.state.in_(ACTIVE)):
@@ -40,18 +59,7 @@ def schedule():
             job(s,'cleanup',d.id,f'cleanup:{d.id}')
         rows(s,Job,Job.state=='done',Job.kind=='assess',Job.updated<now()-timedelta(days=2)).delete(synchronize_session=False)
 
-def email(to,subject,text,key):
-    if not mail(): raise RuntimeError('Mail unavailable')
-    msg=EmailMessage()
-    msg['From']=env('SMTP_FROM')
-    msg['To']=to
-    msg['Subject']='SpareLink · '+subject
-    msg['Message-ID']='<'+digest(key)+'@sparelink.local>'
-    msg.set_content(text)
-    with smtplib.SMTP(env('SMTP_HOST'),int(env('SMTP_PORT','587')),timeout=12) as client:
-        client.starttls(context=ssl.create_default_context())
-        if env('SMTP_USER'): client.login(env('SMTP_USER'),env('SMTP_PASSWORD'))
-        if client.send_message(msg): raise RuntimeError('Recipient refused')
+    bus.setex('sparelink:schedule-heartbeat',75,now().isoformat())
 
 def execute(s,j):
     if j.kind=='assess':
@@ -74,8 +82,17 @@ def execute(s,j):
         if not d.entity:
             storage(d.path,'delete')
             s.delete(d)
+    elif j.kind=='onboarding_mail':
+        b=get(s,Business,j.ref)
+        recipient=j.payload.get('email')
+        if not recipient: return 'skipped'
+        email(recipient,'Onboarding submitted · Verification pending',
+            f'Your business onboarding for "{b.name}" has been submitted and is currently pending administrator verification.\n\n'
+            f'Status: Submitted (Awaiting Verification)\n'
+            f'Your business is not yet verified or approved. Workspace sourcing and messaging features will unlock after an administrator verifies your submission.\n\n'
+            f'Review onboarding status: {ORIGIN}/app/onboarding',j.key)
     elif j.kind=='mail':
-        t=get(s,Ticket,j.ref)
+        t=get(s,Ticket,j.ref,True)
         if t.state!='pending' or t.expires<=now(): return 'skipped'
         url=ORIGIN+'/'+t.purpose+'#'+str(t.id)+'.'+digest(t.secret)
         email(t.email,{'invite':'Team invitation','reset':'Reset password','verify':'Verify email'}[t.purpose],
@@ -88,8 +105,27 @@ def execute(s,j):
         else:
             if not (env('PUSH_WEBHOOK') and env('PUSH_SECRET')): raise RuntimeError('Push unavailable')
             httpx.post(env('PUSH_WEBHOOK'),headers={'Authorization':'Bearer '+env('PUSH_SECRET'),'Idempotency-Key':j.key},
-                json={'user_id':u.id,'notification_id':e.id,'url':ORIGIN+'/app/notifications'}).raise_for_status()
+                json={'user_id':u.id,'notification_id':e.id,'url':ORIGIN+'/app/notifications'},timeout=8,follow_redirects=False).raise_for_status()
     return 'done'
+
+def perform(s,j):
+    try:
+        with s.begin_nested():
+            j.state=execute(s,j)
+            j.error=None
+        if j.kind in ('mail','email','onboarding_mail'):
+            logger.info('SMTP job %s %s',j.id,j.state)
+    except Exception as exc:
+        # Provider exception strings can contain addresses or server details.
+        j.error=failure_label(exc)
+        logger.warning('Job %s (%s) failed: %s',j.id,j.kind,j.error)
+        if isinstance(exc,DeliveryUncertain):
+            j.state='uncertain'
+        elif isinstance(exc,smtplib.SMTPAuthenticationError) or j.attempts>=policy(s)['retries']:
+            j.state='failed'
+        else:
+            j.state='queued'
+            j.due=now()+timedelta(seconds=min(3600,10*2**min(j.attempts,10)))
 
 @celery.task(name='run',acks_late=True)
 def run(id):
@@ -97,11 +133,14 @@ def run(id):
         j=rows(s,Job,Job.id==id,Job.state=='queued',Job.due<=now()).with_for_update(skip_locked=True).first()
         if not j: return
         j.attempts+=1
-        try:
-            with s.begin_nested():
-                j.state=execute(s,j)
-                j.error=None
-        except Exception as exc:
-            j.error=type(exc).__name__
-            j.due=now()+timedelta(seconds=min(3600,10*2**j.attempts))
-            if j.attempts>=policy(s)['retries']: j.state='failed'
+        if j.kind not in ('mail','email','onboarding_mail'):
+            perform(s,j)
+            return
+        # Commit the claim before SMTP. An interrupted send must be reviewed
+        # instead of being replayed by the next flush or broker redelivery.
+        j.state='sending'
+        j.error=None
+    with Session.begin() as s:
+        j=get(s,Job,id,True)
+        if j.state=='sending':
+            perform(s,j)

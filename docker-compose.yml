@@ -4,6 +4,7 @@ x-service: &service
   image: sparelink-api
   env_file: .env
   environment:
+    SPARELINK_MODE: docker
     MYSQL_HOST: mysql
     MYSQL_ROOT_PASSWORD: ""
     MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Supply MYSQL_PASSWORD}

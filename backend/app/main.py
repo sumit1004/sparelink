@@ -25,7 +25,7 @@ async def guard(request:Request,call_next):
         if request.method=='POST' and request.headers.get('origin') not in ORIGINS:
             return JSONResponse({'detail':'Invalid origin'},403)
         ip=request.headers.get('x-real-ip') if env('TRUST_PROXY')=='1' else request.client.host
-        identity=path.startswith(('/api/v1/auth','/api/v1/contact'))
+        identity=path.startswith(('/api/v1/auth','/api/v1/contact')) and path!='/api/v1/auth/session'
         key='rate:'+digest(str(ip))+str(identity)+str(int(datetime.now(timezone.utc).timestamp())//60)
         count=await asyncio.to_thread(bus.incr,key)
         if count==1: await asyncio.to_thread(bus.expire,key,90)
@@ -53,7 +53,7 @@ async def stream(request:Request):
     cookie=request.cookies.get('session')
     bid=await asyncio.to_thread(stream_access,cookie)
     async def events():
-        async with AsyncRedis.from_url(REDIS) as client:
+        async with AsyncRedis.from_url(REDIS,protocol=2) as client:
             async with client.pubsub() as pub:
                 await pub.subscribe('events:'+str(bid))
                 yield 'retry: 4000\ndata: connected\n\n'

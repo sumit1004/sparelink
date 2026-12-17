@@ -2,7 +2,57 @@
 
 SpareLink coordinates an industrial breakdown from the first maintenance report through sourcing, reservation, handover, inspection and restart. The React and TypeScript client uses Vite, React Router, TanStack Query, React Hook Form, Zod, Recharts, Leaflet and standard CSS. The FastAPI application and Celery processes share one SQLAlchemy model and one MySQL database.
 
-This is an untested source delivery. No automated suite, build verification, QA exercise, live integration check or production validation was performed. No business records or users are supplied.
+See [the Windows audit, fixes and verification matrix](AUDIT.md) for evidence, scope and remaining gaps. The application starts without business data. Test fixtures require the separate disposable stack.
+
+## Native Windows development
+
+The audited host uses Windows, Python 3.13, Node 24, MySQL 8.0.46, Redis and Chrome. From PowerShell in the project root run the following setup only on first install or after a dependency change.
+
+```powershell
+Set-Location C:\Users\sumit\Desktop\sparelink
+if (!(Test-Path backend\.venv\Scripts\python.exe)) { py -3.13 -m venv backend\.venv }
+.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+npm.cmd ci --prefix frontend
+if (!(Test-Path backend\.env)) { Copy-Item .env.native.example backend\.env }
+```
+
+For a fresh machine, initialize an empty utf8mb4 MySQL database and create a dedicated local user with privileges only on that schema. Supply MYSQL_DATABASE, MYSQL_USER, MYSQL_PASSWORD and a stable random SESSION_SECRET in backend/.env. Keep DATABASE_URL empty to use the structured fields. Special characters in passwords require no URL encoding with this approach. Quote dotenv values containing a space followed by a hash. Use the intended native directory for STORAGE_PATH or leave it blank to use backend/private. Preserve that directory when moving an installation.
+
+The API, Alembic, CLI, worker and scheduler all import app/core.py. Process variables take priority over backend/.env, followed by root .env for missing variables. Interpolation is disabled for native files. Use a fresh terminal without stale process overrides. Compose and the audit stack skip native files. The Compose environment belongs in the repository root, separately from native settings.
+
+### Restart the complete native stack
+
+Stop any previous supervisor with Ctrl+C in its terminal and stop the old Vite terminal before restarting. Stop standalone API, worker or Beat processes for this project if previously launched separately. Leave the Windows database services running. Allow the previous Beat heartbeat up to 75 seconds to expire. In the first terminal run
+
+```powershell
+Set-Location C:\Users\sumit\Desktop\sparelink\backend
+Get-Service MySQL80, Redis
+if ((Get-Service MySQL80).Status -ne 'Running') { Start-Service MySQL80 }
+if ((Get-Service Redis).Status -ne 'Running') { Start-Service Redis }
+.\.venv\Scripts\python.exe -m alembic current
+.\.venv\Scripts\python.exe -m app.native
+```
+
+Service startup may need an elevated PowerShell window. For a fresh database run ` .\.venv\Scripts\python.exe -m alembic upgrade head ` before the supervisor. For the very first administrator only run ` .\.venv\Scripts\python.exe -m app.bootstrap ` in the backend directory. Back up existing databases before applying new revisions.
+
+In a second terminal run
+
+```powershell
+Set-Location C:\Users\sumit\Desktop\sparelink\frontend
+npm.cmd run dev
+```
+
+Use [the native UI](http://localhost:5173) and [API docs](http://127.0.0.1:8000/api/docs). The Vite proxy forwards /api to 127.0.0.1. When Windows resolves localhost only to ::1, the IPv4 listener redirects browser visits on port 5173 to the same localhost origin. Cookies are host-only. An anonymous GET to /users/me normally returns 401. A server outage produces a retryable error. Logging out or revoking the session invalidates access. Use HTTPS for hosted deployments.
+
+The supervisor runs the commands below internally. For troubleshooting, use one terminal per command in backend **only when the supervisor is stopped**.
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
+.\.venv\Scripts\python.exe -m celery -A app.workers:celery worker --pool=solo --without-mingle --without-gossip --without-heartbeat --loglevel=WARNING
+.\.venv\Scripts\python.exe -m celery -A app.workers:celery beat -s celerybeat-schedule --loglevel=WARNING
+```
+
+The Windows development worker uses a single process. Its optional remote control queue is disabled because legacy Windows Redis rejects Kombu's expiring control binding script. Confirm actual task execution with the TTLs of sparelink:outbox-heartbeat and sparelink:schedule-heartbeat in the configured Redis database. Positive values indicate recent execution. Use Linux and current Redis for hosted workloads. The broker now uses the sparelink: key prefix. Do not run a second scheduler. MySQL retains the outstanding jobs.
 
 ## Start locally with Docker Compose
 
@@ -42,28 +92,31 @@ MySQL, Redis and private files have named volumes. Keep off-host database backup
 | APP_URL, ALLOWED_ORIGINS | Browser origin used in email links and comma-separated exact permitted origins without trailing slashes. Browser POSTs require an allowed Origin |
 | SESSION_SECRET | HMAC key for session identifiers, CSRF and one-time links. Rotation invalidates existing sessions and links |
 | ENVIRONMENT | Set production for hosted use. APP_URL must use HTTPS for secure cookies |
-| SMTP_HOST, SMTP_PORT, SMTP_FROM, SMTP_USER, SMTP_PASSWORD | Outbound SMTP with STARTTLS and certificate verification. Default port 587 |
+| SMTP_HOST, SMTP_PORT, SMTP_FROM, SMTP_USER, SMTP_PASSWORD | Outbound SMTP with STARTTLS on port 587 or implicit TLS on 465 and certificate verification |
 | PUSH_WEBHOOK, PUSH_SECRET | Trusted HTTPS notification relay with bearer authentication. Receives user_id, notification_id, url and an Idempotency-Key header. Configure the recipient mapping in the relay |
 | STORAGE_PATH, MAX_UPLOAD_MB, ORPHAN_HOURS | Private directory, maximum individual upload and unbound file retention. Defaults in Compose are /data/private, 12 MB and 24 hours. Align the nginx body limit for larger uploads |
 | S3_BUCKET, S3_ENDPOINT, AWS_DEFAULT_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY | A bucket selects S3-compatible storage. The endpoint is optional for AWS. Use workload credentials or credentials scoped to that private bucket. Deny public access |
 | GEOCODER_URL, GEOCODER_TOKEN | Nominatim-compatible search endpoint returning display_name, lat and lon. Optional bearer token. Confirm coordinates before saving |
 | ROUTER_URL, ROUTER_TOKEN | OSRM-compatible route base including profile, ending in /route/v1/driving. Optional bearer token. Used only for a requested route between permitted coordinates |
-| MAP_TILES, MAP_CREDIT | Licensed HTTPS Leaflet tile template with {z}, {x}, {y} and provider attribution. Both values are public to signed-in clients. Keep private keys out of the template |
+| MAP_TILES, MAP_CREDIT | Licensed HTTPS Leaflet tile template with {z}, {x}, {y} and provider attribution. Both values are public to signed-in clients. Use a public HTTPS template without credentials, query parameters or fragments. Keep secrets out of the path |
 
 Configure genuine providers before relying on them. Geocoding sends address queries to the configured endpoint. Route requests transmit the selected coordinates. Without those services use manual coordinates and straight-line radius filtering. The map requires a tile source. Route estimates are independent of supplier-entered delivery estimates.
 
 Email verification is required for ordinary sign-in when SMTP is configured. Without SMTP, registration can proceed with an unverified email. Password reset, verification links and invitations require SMTP. Existing users can request a verification link through the recovery screen when mail becomes available. Single-use links put the proof in a URL fragment. Resetting a password revokes sessions. Email jobs record relay acceptance, which cannot establish inbox receipt. Push requires a real relay and recipient registration outside this application.
 
+`GET /api/v1/auth/session` returns `null` (HTTP 200) for guests and the signed-in profile payload for authenticated sessions, while `GET /api/v1/users/me` returns HTTP 401 when unauthenticated.
+
 ## Provision the first organization
 
 1. Sign in as the bootstrap administrator. Define actual part categories and technical rules in Administration. Only use authoritative requirements. Configure routing and publish approved privacy, terms, contact, FAQ and pricing content when available.
-2. Register the first real business with a different work email. Sign in, add a location above the onboarding form, then complete and submit the business profile. Only mark an address visible if network disclosure is intended.
-3. Approve the submission with the administrator account. Team administrators can invite colleagues once SMTP is configured. A user already registered can open an invitation, sign in and accept. The workspace selector changes the server-side session context.
-4. Factory teams register machines and record internal stock. Supply teams set relevant categories, locations, availability and discoverability. Businesses participating in both roles can use one identity. The Supply view also handles internal inventory confirmations and authorized peer responses.
-5. In the network, a buyer invites a business. The recipient accepts, then the buyer approves it. Peer routing also requires the recipient to enable sharing, the receiving profile to permit peers and the request to authorize peer contact. Local dealer escalation requires confirmed coordinates and a visible dealer site.
-6. A maintenance or procurement user reports a breakdown and selects source pools. Drafts can be reopened and published through the revision screen. A matching internal listing creates a confirmation request in Supply. A responsible user confirms quantity and submits the actual offer.
-7. Technical reviewers record decisions for alternatives. Procurement compares eligible offers and requests a reservation. The supplier accepts agreed terms or rejects with a reason. Changes to quantity or the expiry agreement require a new reservation.
-8. The supplying team records readiness and handover. The buyer records receipt and inspection. Maintenance records installation, testing and explicit restoration. Failed work can return to sourcing. Use support cases for discrepancies requiring administrator intervention.
+2. Register the first real business with a different work email. Sign in to `/app/onboarding` and complete the eight-step Business Onboarding Wizard (`Identity`, `Contact`, `Locations`, `Participation`, `Industry`, `Documents`, `Preferences`, `Verification`). Individual section saves (`Save` / `Save & Continue`) validate inputs, persist draft progress in MySQL (`Business.profile` / `Business.policies` / `Location` / `Document`), and do **not** trigger onboarding emails. Only the final `submit=True` transition into `submitted` queues one idempotent `onboarding_mail` confirmation stating verification is pending. Only mark a location address visible if network disclosure is intended.
+3. Approve the submission with the administrator account (`/app/admin/businesses`). Verification approval or rejection notifications use the event outbox. Team administrators can invite colleagues once SMTP is configured. A user already registered can open an invitation, sign in and accept. The workspace selector changes the server-side session context.
+4. Shared workspace routes are independent: `/app/messages` handles sourcing conversations (and shows a verification-required notice until the business is verified), `/app/settings` manages account profile, notification preferences, security, and verified organization settings, and `/app/onboarding` hosts the onboarding wizard.
+5. Factory teams register machines and record internal stock. Supply teams set relevant categories, locations, availability and discoverability. Businesses participating in both roles can use one identity. The Supply view also handles internal inventory confirmations and authorized peer responses.
+6. In the network, a buyer invites a business. The recipient accepts, then the buyer approves it. Peer routing also requires the recipient to enable sharing, the receiving profile to permit peers and the request to authorize peer contact. Local dealer escalation requires confirmed coordinates and a visible dealer site.
+7. A maintenance or procurement user reports a breakdown and selects source pools. Drafts can be reopened and published through the revision screen. A matching internal listing creates a confirmation request in Supply. A responsible user confirms quantity and submits the actual offer.
+8. Technical reviewers record decisions for alternatives. Procurement compares eligible offers and requests a reservation. The supplier accepts agreed terms or rejects with a reason. Changes to quantity or the expiry agreement require a new reservation.
+9. The supplying team records readiness and handover. The buyer records receipt and inspection. Maintenance records installation, testing and explicit restoration. Failed work can return to sourcing. Use support cases for discrepancies requiring administrator intervention.
 
 ## Routes
 
@@ -102,7 +155,7 @@ Celery Beat wakes scheduling every 20 seconds and outbox processing every two se
 
 ## Separate development processes
 
-Use Python 3.12, Node.js 22.12 or later, MySQL 8.4 and Redis. Export the environment values into each process. Compose loads .env itself. For a native install set DATABASE_URL and REDIS_URL to reachable private endpoints, STORAGE_PATH to a local writable directory, and APP_URL and ALLOWED_ORIGINS to http://localhost:5173. Leave TRUST_PROXY unset for direct API access.
+Use Python 3.12 or 3.13, Node.js 22.12 or later, MySQL 8.0.46 or 8.4 and Redis. Use the native environment file described above or export environment values into each process. Compose loads root .env itself. For a native install set DATABASE_URL and REDIS_URL to reachable private endpoints, STORAGE_PATH to a local writable directory, and APP_URL and ALLOWED_ORIGINS to http://localhost:5173. Leave TRUST_PROXY unset for direct API access.
 
 ```powershell
 Set-Location backend

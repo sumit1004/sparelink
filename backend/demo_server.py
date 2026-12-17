@@ -81,23 +81,68 @@ class Database:
             with db.cursor() as c:
                 for q in commands: c.execute(q)
 
-    def start(self,folder):
-        with socket.socket() as s: s.bind(('127.0.0.1',13387))
-        init=folder/'start.sql'
+    def start(self, folder):
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 13387))
+
+        mysql_tmp = folder / 'mysql-tmp'
+        mysql_tmp.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+        mysql_env = dict(
+            SAFE,
+            TMPDIR=str(mysql_tmp),
+            TEMP=str(mysql_tmp),
+            TMP=str(mysql_tmp)
+        )
+
+        init = folder / 'start.sql'
         init.write_text(
             f"ALTER USER 'root'@'localhost' IDENTIFIED BY '{self.password}';\n"
             f"CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '{self.password}';\n"
             f"GRANT ALL ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;\n"
         )
-        args=[MYSQL,'--no-defaults','--datadir='+str(folder/'mysql')]
-        subprocess.run(args+['--initialize-insecure'],cwd=folder,env=SAFE,check=True)
-        extra=(['--no-monitor','--console'] if os.name=='nt' else
-               ['--socket='+str(folder/'mysql.sock'),'--pid-file='+str(folder/'mysql.pid'),
-                '--performance-schema=0','--innodb-buffer-pool-size=32M',
-                '--innodb-log-buffer-size=4M','--max-connections=40'])
-        self.proc=spawn(args+['--port=13387','--mysqlx=0','--bind-address=127.0.0.1','--skip-log-bin',
-             '--init-file='+str(init),*extra],folder)
-        wait(13387,self.proc)
+
+        args = [
+            MYSQL,
+            '--no-defaults',
+            '--datadir=' + str(folder / 'mysql'),
+            '--tmpdir=' + str(mysql_tmp)
+        ]
+
+        subprocess.run(
+            args + ['--initialize-insecure'],
+            cwd=folder,
+            env=mysql_env,
+            check=True
+        )
+
+        extra = (
+            ['--no-monitor', '--console']
+            if os.name == 'nt'
+            else [
+                '--socket=' + str(folder / 'mysql.sock'),
+                '--pid-file=' + str(folder / 'mysql.pid'),
+                '--performance-schema=0',
+                '--innodb-buffer-pool-size=32M',
+                '--innodb-log-buffer-size=4M',
+                '--max-connections=40'
+            ]
+        )
+
+        self.proc = spawn(
+            args + [
+                '--port=13387',
+                '--mysqlx=0',
+                '--bind-address=127.0.0.1',
+                '--skip-log-bin',
+                '--init-file=' + str(init),
+                *extra
+            ],
+            folder,
+            env=mysql_env
+        )
+
+        wait(13387, self.proc)
         self.sql('SELECT 1')
         init.unlink()
 
